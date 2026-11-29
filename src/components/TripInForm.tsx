@@ -556,24 +556,79 @@ export const TripInForm: React.FC<TripInFormProps> = ({
             </div>
           )}
 
-          <div className="flex flex-col sm:flex-row gap-3 pt-2">
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={handleFinalSave}
-              className="cyan-glow-btn flex-1 min-h-[52px] inline-flex items-center justify-center gap-2 rounded-xl px-5 text-base font-semibold disabled:opacity-60"
+          {tripType === 'HIRE' && (
+            <div
+              className={`rounded-xl border p-4 space-y-2 text-sm ${
+                matchedOpenChecklist
+                  ? 'border-cyan-300 bg-cyan-50/70 text-blue-950'
+                  : 'border-amber-300 bg-amber-50/80 text-amber-950'
+              }`}
             >
-              <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
-              <span>{submitting ? 'Saving permanently...' : 'Confirm & Save Return'}</span>
-            </button>
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => setConfirming(false)}
-              className="cyan-glow-outline min-h-[52px] rounded-xl border border-blue-200 bg-white px-5 text-base font-medium text-blue-900"
-            >
-              Go Back & Edit
-            </button>
+              <div className="flex items-start gap-2.5">
+                <ClipboardCheck className="mt-0.5 h-5 w-5 shrink-0 text-cyan-700" aria-hidden="true" />
+                <div>
+                  <div className="font-bold">
+                    {matchedOpenChecklist
+                      ? `Renter Return Checklist #${matchedOpenChecklist.id} Ready to Close`
+                      : 'Rental Return Checklist Prompt'}
+                  </div>
+                  <p className="mt-0.5 text-xs leading-relaxed">
+                    {matchedOpenChecklist
+                      ? `Save this rental return first, then complete Stage 2 return inspection, Section F checks, and Renter/Company signatures on Checklist #${matchedOpenChecklist.id} (${matchedOpenChecklist.hirer_name}).`
+                      : selectedTrip.checklist_id && selectedTrip.checklist_status === 'completed'
+                        ? `Linked Renter's Checklist #${selectedTrip.checklist_id} is already completed and signed off.`
+                        : `Remember to complete a Renter's Checklist return inspection for ${selectedTrip.reg_number} after saving this return.`}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-3 pt-2">
+            {tripType === 'HIRE' && onSavedAndOpenChecklist && matchedOpenChecklist && (
+              <button
+                type="button"
+                disabled={submitting || submittingChecklistReturn}
+                onClick={handleSaveAndOpenReturnChecklist}
+                className="cyan-glow-btn min-h-[52px] inline-flex items-center justify-center gap-2 rounded-xl px-5 text-base font-semibold disabled:opacity-60"
+              >
+                <ClipboardCheck className="h-5 w-5" aria-hidden="true" />
+                <span>
+                  {submittingChecklistReturn
+                    ? 'Saving Return & Opening Checklist...'
+                    : `Confirm, Save Return & Close Checklist #${matchedOpenChecklist.id}`}
+                </span>
+              </button>
+            )}
+            <div className="flex flex-col sm:flex-row gap-3">
+              <button
+                type="button"
+                disabled={submitting || submittingChecklistReturn}
+                onClick={handleFinalSave}
+                className={`${
+                  tripType === 'HIRE' && onSavedAndOpenChecklist && matchedOpenChecklist
+                    ? 'cyan-glow-outline border border-blue-200 bg-white text-blue-950'
+                    : 'cyan-glow-btn'
+                } flex-1 min-h-[50px] inline-flex items-center justify-center gap-2 rounded-xl px-5 text-sm sm:text-base font-semibold disabled:opacity-60`}
+              >
+                <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+                <span>
+                  {submitting
+                    ? 'Saving permanently...'
+                    : tripType === 'HIRE' && matchedOpenChecklist
+                      ? 'Confirm & Save Return Only'
+                      : 'Confirm & Save Return'}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={submitting || submittingChecklistReturn}
+                onClick={() => setConfirming(false)}
+                className="cyan-glow-outline min-h-[50px] rounded-xl border border-blue-200 bg-white px-5 text-sm sm:text-base font-medium text-blue-900"
+              >
+                Go Back & Edit
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -801,15 +856,28 @@ export const TripInForm: React.FC<TripInFormProps> = ({
                     )}
                   </div>
                   {tripType === 'HIRE' && onSavedAndOpenChecklist && (
-                    <p className="text-xs text-slate-600">
-                      {loadingChecklists
-                        ? 'Checking matching open checklists...'
-                        : matchedOpenChecklist
-                          ? `Clicking Return Checklist saves this return trip first, then opens matching Checklist #${matchedOpenChecklist.id} (${matchedOpenChecklist.hirer_name}) to close it.`
-                          : selectedTrip.checklist_id && selectedTrip.checklist_status === 'completed'
-                            ? `Linked Checklist #${selectedTrip.checklist_id} is already closed. Clicking Return Checklist will save this return trip and open it.`
-                            : `Clicking Return Checklist saves this return trip first. No open matching renter checklist was found yet for ${selectedTrip.reg_number}.`}
-                    </p>
+                    <div
+                      className={`rounded-xl border p-3 text-xs space-y-1 ${
+                        matchedOpenChecklist
+                          ? 'border-cyan-200 bg-cyan-50/70 text-blue-950'
+                          : 'border-amber-200 bg-amber-50/80 text-amber-950'
+                      }`}
+                    >
+                      <div className="font-semibold">
+                        {loadingChecklists
+                          ? 'Checking matching open Renter checklists...'
+                          : matchedOpenChecklist
+                            ? `Return Checklist Prompt: Checklist #${matchedOpenChecklist.id} (${matchedOpenChecklist.hirer_name}) is open.`
+                            : selectedTrip.checklist_id && selectedTrip.checklist_status === 'completed'
+                              ? `Linked Checklist #${selectedTrip.checklist_id} is already closed.`
+                              : `Return Checklist Prompt: No open Renter checklist was linked yet for ${selectedTrip.reg_number}.`}
+                      </div>
+                      <p className="leading-relaxed">
+                        {matchedOpenChecklist
+                          ? 'Tap Return Checklist above (or confirm on the next step) to save this return trip first and immediately open the matching checklist to close it.'
+                          : 'Save this return trip and complete/verify the rental return checklist from Checklists or the confirmation banner.'}
+                      </p>
+                    </div>
                   )}
                 </div>
 

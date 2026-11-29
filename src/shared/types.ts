@@ -838,6 +838,7 @@ export interface CreateChecklistNewVehicleInput {
 
 export interface CreateChecklistPayload {
   trip_id?: number | null;
+  subhire_id?: number | null;
   vehicle_id?: number;
   new_vehicle?: CreateChecklistNewVehicleInput;
   hirer_type: ChecklistHirerType;
@@ -929,6 +930,14 @@ export interface SubhireReceipt {
   status: 'ACTIVE' | 'RETURNED';
   received_at: string;
   device_time: string | null;
+  release_mileage?: number | null;
+  release_fuel_level?: FuelLevel | null;
+  closing_checklist_by?: string | null;
+  release_notes?: string;
+  released_at?: string | null;
+  released_by?: number | null;
+  released_by_name?: string;
+  release_device_time?: string | null;
   created_by: number;
   created_by_name?: string;
   created_at: string;
@@ -938,6 +947,10 @@ export interface SubhireReceipt {
   vehicle_class: VehicleClass;
   checklist_hirer_name?: string | null;
   checklist_hirer_type?: ChecklistHirerType | null;
+  checklist_status?: ChecklistStatus | null;
+  vehicle_current_mileage?: number;
+  vehicle_current_fuel?: FuelLevel | null;
+  open_trip_id?: number | null;
 }
 
 export interface CreateSubhirePayload {
@@ -951,6 +964,15 @@ export interface CreateSubhirePayload {
   received_mileage: number;
   fuel_level: FuelLevel;
   opening_checklist_by: string;
+  notes?: string;
+  device_time?: string;
+}
+
+export interface ReleaseSubhirePayload {
+  release_mileage: number;
+  fuel_out: FuelLevel;
+  closing_checklist_by: string;
+  checklist_id?: number | null;
   notes?: string;
   device_time?: string;
 }

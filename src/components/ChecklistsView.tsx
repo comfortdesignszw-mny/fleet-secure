@@ -65,8 +65,14 @@ import {
   matchSketchKindFromText,
 } from './VehicleConditionSketch';
 
+export type YardReturnTarget = {
+  kind: 'HIRE' | 'SUBHIRE' | 'SUBHIRE_RELEASE';
+  receiptId?: number;
+};
+
 export interface ChecklistPrefill {
   trip_id?: number | null;
+  subhire_id?: number | null;
   vehicle_id?: number;
   vehicle_reg?: string;
   vehicle_make_model?: string;
@@ -80,7 +86,7 @@ export interface ChecklistPrefill {
   mileage_out?: number;
   fuel_out?: FuelLevel | null;
   new_vehicle?: CreateChecklistNewVehicleInput;
-  returnTarget?: { kind: 'HIRE' | 'SUBHIRE' };
+  returnTarget?: YardReturnTarget;
 }
 
 export interface ChecklistReturnPrefill {
@@ -90,6 +96,8 @@ export interface ChecklistReturnPrefill {
   checklistBy?: string;
   tripId?: number;
   tripReg?: string;
+  subhireId?: number;
+  receiptReg?: string;
 }
 
 interface ChecklistsViewProps {
@@ -105,9 +113,9 @@ interface ChecklistsViewProps {
   onOpenTrip?: (tripId: number) => void;
   onChecklistCreatedAndReturn?: (
     checklist: ChecklistSummary,
-    target: { kind: 'HIRE' | 'SUBHIRE' }
+    target: YardReturnTarget
   ) => void;
-  onCancelReturnToForm?: (target: { kind: 'HIRE' | 'SUBHIRE' }) => void;
+  onCancelReturnToForm?: (target: YardReturnTarget) => void;
 }
 
 interface DraftChecklistRow {
@@ -350,8 +358,9 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
   const [savingTpl, setSavingTpl] = useState(false);
 
   // Create form state (Sections A–G)
-  const [cReturnTarget, setCReturnTarget] = useState<{ kind: 'HIRE' | 'SUBHIRE' } | null>(null);
+  const [cReturnTarget, setCReturnTarget] = useState<YardReturnTarget | null>(null);
   const [cTripId, setCTripId] = useState<number | null>(null);
+  const [cSubhireId, setCSubhireId] = useState<number | null>(null);
   const [cHirerType, setCHirerType] = useState<ChecklistHirerType>('renter');
   const [cHirerName, setCHirerName] = useState('');
   const [cRepresentative, setCRepresentative] = useState('');
@@ -548,6 +557,7 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
       const nextHirerType: ChecklistHirerType = prefill?.hirer_type ?? 'renter';
       setCReturnTarget(prefill?.returnTarget ?? null);
       setCTripId(prefill?.trip_id ?? null);
+      setCSubhireId(prefill?.subhire_id ?? null);
       setCHirerType(nextHirerType);
       setCHirerName(prefill?.hirer_name ?? '');
       setCRepresentative(prefill?.representative ?? '');
@@ -794,12 +804,16 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
             checklistBy: target.checklistBy,
           });
           setNotice(
-            `Return trip for ${target.tripReg || chk.reg_number} saved! Complete the return inspection below to close matching Checklist #${chk.id}.`
+            target.subhireId
+              ? `Subhire release for ${target.receiptReg || chk.reg_number} saved! Complete the release inspection below to close matching Owner's Checklist #${chk.id}.`
+              : `Return trip for ${target.tripReg || chk.reg_number} saved! Complete the return inspection below to close matching Checklist #${chk.id}.`
           );
         } else {
           setReturnMode(false);
           setNotice(
-            `Return trip for ${target.tripReg || chk.reg_number} saved. Matching Checklist #${chk.id} is already closed.`
+            target.subhireId
+              ? `Subhire release for ${target.receiptReg || chk.reg_number} saved. Matching Owner's Checklist #${chk.id} is already closed.`
+              : `Return trip for ${target.tripReg || chk.reg_number} saved. Matching Checklist #${chk.id} is already closed.`
           );
         }
       })
@@ -1021,6 +1035,7 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
 
       const payload: CreateChecklistPayload = {
         trip_id: cTripId,
+        subhire_id: cSubhireId,
         ...(cVehicleMode === 'existing'
           ? { vehicle_id: cVehicleId }
           : {
@@ -1908,7 +1923,9 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
                 ? 'Back to Hire Out Form'
                 : cReturnTarget?.kind === 'SUBHIRE'
                   ? 'Back to Subhirer Form'
-                  : 'Back to Checklists'}
+                  : cReturnTarget?.kind === 'SUBHIRE_RELEASE'
+                    ? 'Back to Subhire Release Form'
+                    : 'Back to Checklists'}
             </span>
           </button>
           <span className="text-xs font-semibold uppercase tracking-wide text-cyan-800 bg-cyan-50 border border-cyan-200 rounded-lg px-3 py-1.5">
@@ -1920,13 +1937,26 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
           <div className="rounded-xl border border-cyan-300 bg-cyan-50/70 px-4 py-3 text-sm text-blue-950">
             Complete and save this{' '}
             <strong>{cReturnTarget.kind === 'HIRE' ? "Renter's" : "Owner's"}</strong> checklist to automatically return and link it to your{' '}
-            <strong>{cReturnTarget.kind === 'HIRE' ? 'Hire Out' : 'Receive from Subhirer'}</strong> form.
+            <strong>
+              {cReturnTarget.kind === 'HIRE'
+                ? 'Hire Out'
+                : cReturnTarget.kind === 'SUBHIRE_RELEASE'
+                  ? 'Release Subhirer Vehicle'
+                  : 'Receive from Subhirer'}
+            </strong>{' '}
+            form.
           </div>
         )}
 
         {cTripId !== null && (
           <div className="rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 text-sm text-blue-950">
             Initiated from <strong>Trip #{cTripId}</strong> — saving this checklist will populate the Checklists section and keep it linked to both Trip #{cTripId} and the selected vehicle.
+          </div>
+        )}
+
+        {cSubhireId !== null && !cReturnTarget && (
+          <div className="rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 text-sm text-blue-950">
+            Linked to <strong>Subhire Receipt #{cSubhireId}</strong> — saving this Owner&apos;s Checklist will automatically link it to the subhire intake and release records.
           </div>
         )}
 
@@ -2518,7 +2548,9 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
                   className="cyan-glow-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-sm font-semibold"
                 >
                   <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                  <span>Complete Return</span>
+                  <span>
+                    {detail.hirer_type === 'owner' ? 'Complete Release' : 'Complete Return'}
+                  </span>
                 </button>
               )}
               <a
@@ -2592,10 +2624,14 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
             <div className="rounded-2xl border border-cyan-300 bg-cyan-50/70 p-4 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="font-display text-xl font-bold text-blue-950">
-                  Complete Return — {detail.reg_number} ({detail.car_model})
+                  {detail.hirer_type === 'owner'
+                    ? `Complete Release to Owner — ${detail.reg_number} (${detail.car_model})`
+                    : `Complete Return — ${detail.reg_number} (${detail.car_model})`}
                 </h2>
                 <p className="text-xs text-slate-600">
-                  Hirer: {detail.hirer_name} · Mileage Out: {detail.mileage_out.toLocaleString()} km · Fuel Out: {detail.fuel_out ?? 'N/A'}
+                  {detail.hirer_type === 'owner'
+                    ? `Owner / Subhirer: ${detail.hirer_name} · Mileage In (Received): ${detail.mileage_out.toLocaleString()} km · Fuel In: ${detail.fuel_out ?? 'N/A'}`
+                    : `Hirer: ${detail.hirer_name} · Mileage Out: ${detail.mileage_out.toLocaleString()} km · Fuel Out: ${detail.fuel_out ?? 'N/A'}`}
                 </p>
               </div>
               <button
@@ -2603,14 +2639,17 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
                 onClick={() => setReturnMode(false)}
                 className="rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-900"
               >
-                Cancel Return
+                {detail.hirer_type === 'owner' ? 'Cancel Release' : 'Cancel Return'}
               </button>
             </div>
 
             <div className="grid grid-cols-1 gap-4 rounded-2xl border border-blue-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-4">
               <div>
                 <label className="block text-xs font-semibold text-blue-950">
-                  Mileage In (km) * (&ge; {detail.mileage_out.toLocaleString()})
+                  {detail.hirer_type === 'owner'
+                    ? `Mileage Out (Release, km) *`
+                    : `Mileage In (km) *`}{' '}
+                  (&ge; {detail.mileage_out.toLocaleString()})
                 </label>
                 <input
                   type="number"
@@ -2623,7 +2662,13 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-blue-950">
-                  {detail.fuel_type === 'ev' ? 'Battery In (optional)' : 'Fuel In *'}
+                  {detail.fuel_type === 'ev'
+                    ? detail.hirer_type === 'owner'
+                      ? 'Battery Out (optional)'
+                      : 'Battery In (optional)'
+                    : detail.hirer_type === 'owner'
+                      ? 'Fuel Out (Release) *'
+                      : 'Fuel In *'}
                 </label>
                 <select
                   value={retFuelIn}
@@ -2671,12 +2716,18 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
             />
 
             <div className="rounded-2xl border border-blue-200 bg-white p-4">
-              <label className="block text-sm font-bold text-blue-950">Return Notes</label>
+              <label className="block text-sm font-bold text-blue-950">
+                {detail.hirer_type === 'owner' ? 'Release Notes' : 'Return Notes'}
+              </label>
               <textarea
                 rows={2}
                 value={retNotes}
                 onChange={(e) => setRetNotes(e.target.value)}
-                placeholder="Observations upon vehicle return..."
+                placeholder={
+                  detail.hirer_type === 'owner'
+                    ? 'Observations upon releasing vehicle back to owner...'
+                    : 'Observations upon vehicle return...'
+                }
                 className="cyan-glow-input mt-1.5 block w-full rounded-xl border border-blue-200 p-3 text-sm text-blue-950"
               />
             </div>
@@ -2717,10 +2768,16 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
               className="cyan-glow-btn min-h-[50px] w-full rounded-xl px-6 text-base font-bold disabled:opacity-60"
             >
               {submittingReturn
-                ? 'Completing Return...'
+                ? detail.hirer_type === 'owner'
+                  ? 'Completing Release...'
+                  : 'Completing Return...'
                 : printA4OnSave
-                  ? 'Complete Return & Print A4'
-                  : 'Complete Return & Close Checklist'}
+                  ? detail.hirer_type === 'owner'
+                    ? 'Complete Release & Print A4'
+                    : 'Complete Return & Print A4'
+                  : detail.hirer_type === 'owner'
+                    ? 'Complete Release & Close Checklist'
+                    : 'Complete Return & Close Checklist'}
             </button>
           </form>
         ) : (

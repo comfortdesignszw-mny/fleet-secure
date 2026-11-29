@@ -14,6 +14,7 @@ import {
   type ReportPreviewData,
   type ReportType,
   type Role,
+  type SubhireReceipt,
   type TripDetail,
   type TripSummary,
   type UserPublic,
@@ -109,6 +110,7 @@ export const CACHE_KEYS = {
   staffUsers: 'staff_users_all',
   checklistsAll: 'checklists_all',
   checklistTemplates: 'checklist_templates_active',
+  subhiresActive: 'subhires_active',
   reportPreview: (type: ReportType, from: string, to: string) =>
     `report_${type}_${from || 'all'}_${to || 'all'}`,
   reportDefault: (type: ReportType) => `report_${type}_default`,
@@ -332,6 +334,12 @@ export async function warmOfflineCaches(
         .listChecklistTemplates()
         .then((res) => {
           writeCachedEntry<ChecklistItemTemplate[]>(CACHE_KEYS.checklistTemplates, res.items);
+        })
+        .catch(() => undefined),
+      api
+        .listSubhires(100, 'ACTIVE')
+        .then((res) => {
+          writeCachedEntry<SubhireReceipt[]>(CACHE_KEYS.subhiresActive, res.items);
         })
         .catch(() => undefined),
       warmVehicleSketchImages().catch(() => undefined),

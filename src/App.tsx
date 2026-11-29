@@ -55,11 +55,14 @@ import {
 import {
   DEFAULT_SETTINGS,
   ROLE_LABELS,
+  toHarareYmd,
   type AppSettings,
   type ChecklistSummary,
+  type SubhireReceipt,
   type TripFlag,
   type TripSummary,
   type UserPublic,
+  type Vehicle,
 } from './shared/types';
 import { AppFooter } from './components/AppFooter';
 import { AuditLogView } from './components/AuditLogView';
@@ -67,6 +70,7 @@ import {
   ChecklistsView,
   type ChecklistPrefill,
   type ChecklistReturnPrefill,
+  type YardReturnTarget,
 } from './components/ChecklistsView';
 import { DriversView } from './components/DriversView';
 import { FleetMaintenanceView } from './components/FleetMaintenanceView';
@@ -79,6 +83,7 @@ import { OnboardingWalkthroughModal } from './components/OnboardingWalkthroughMo
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReportsView } from './components/ReportsView';
 import { SettingsView, type SettingsTab } from './components/SettingsView';
+import type { SubhireReleaseChecklistTarget } from './components/SubhireReleaseForm';
 import type { TripReturnChecklistTarget } from './components/TripInForm';
 import { TripsView } from './components/TripsView';
 import { VehiclesView } from './components/VehiclesView';
@@ -608,21 +613,72 @@ export default function App() {
     setMobileMenuOpen(false);
   };
 
+  const handleSubhireReleaseSavedAndOpenChecklist = (
+    receipt: SubhireReceipt,
+    vehicle: Vehicle,
+    target: SubhireReleaseChecklistTarget
+  ) => {
+    setSelectedTripId(null);
+    setSelectedVehicleId(null);
+    setSelectedNotificationId(null);
+    if (target.mode === 'return_existing' && target.checklistId) {
+      setPendingChecklistPrefill(null);
+      setSelectedChecklistId(null);
+      setPendingChecklistReturn({
+        checklistId: target.checklistId,
+        mileageIn: target.mileageIn,
+        fuelIn: target.fuelIn,
+        checklistBy: target.checklistBy,
+        subhireId: receipt.id,
+        receiptReg: vehicle.reg_number,
+      });
+    } else {
+      setPendingChecklistReturn(null);
+      setSelectedChecklistId(null);
+      setPendingChecklistPrefill({
+        subhire_id: receipt.id,
+        vehicle_id: vehicle.id,
+        vehicle_reg: vehicle.reg_number,
+        vehicle_make_model: vehicle.make_model,
+        vehicle_type: vehicle.vehicle_type,
+        hirer_type: 'owner',
+        hirer_name: receipt.subhirer_name,
+        representative: receipt.representative,
+        cell: receipt.phone,
+        hire_date: toHarareYmd(receipt.received_at),
+        mileage_out: receipt.received_mileage,
+        fuel_out: receipt.fuel_level,
+      });
+    }
+    setSection('checklists');
+    setMobileMenuOpen(false);
+  };
+
   const handleChecklistCreatedAndReturn = (
     checklist: ChecklistSummary,
-    target: { kind: 'HIRE' | 'SUBHIRE' }
+    target: YardReturnTarget
   ) => {
     setPendingYardRestore({
-      mode: target.kind === 'HIRE' ? { kind: 'OUT', tripType: 'HIRE' } : { kind: 'SUBHIRE' },
+      mode:
+        target.kind === 'HIRE'
+          ? { kind: 'OUT', tripType: 'HIRE' }
+          : target.kind === 'SUBHIRE_RELEASE'
+            ? { kind: 'SUBHIRE_RELEASE', receiptId: target.receiptId }
+            : { kind: 'SUBHIRE' },
       linkedChecklist: checklist,
     });
     setSection('home');
     setMobileMenuOpen(false);
   };
 
-  const handleCancelChecklistReturn = (target: { kind: 'HIRE' | 'SUBHIRE' }) => {
+  const handleCancelChecklistReturn = (target: YardReturnTarget) => {
     setPendingYardRestore({
-      mode: target.kind === 'HIRE' ? { kind: 'OUT', tripType: 'HIRE' } : { kind: 'SUBHIRE' },
+      mode:
+        target.kind === 'HIRE'
+          ? { kind: 'OUT', tripType: 'HIRE' }
+          : target.kind === 'SUBHIRE_RELEASE'
+            ? { kind: 'SUBHIRE_RELEASE', receiptId: target.receiptId }
+            : { kind: 'SUBHIRE' },
       linkedChecklist: null,
     });
     setSection('home');
@@ -947,6 +1003,7 @@ export default function App() {
               onStartCreateChecklist={handleStartChecklistFromYardForm}
               onOpenChecklist={openChecklistFromRecord}
               onSavedReturnAndOpenChecklist={handleReturnSavedAndOpenChecklist}
+              onSavedSubhireReleaseAndOpenChecklist={handleSubhireReleaseSavedAndOpenChecklist}
             />
           )}
           {(section === 'settings' || section === 'change-pin') && (

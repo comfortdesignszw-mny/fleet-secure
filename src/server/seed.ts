@@ -337,11 +337,21 @@ const SCHEMA_STATEMENTS = [
     status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'RETURNED')),
     received_at TEXT NOT NULL,
     device_time TEXT,
+    release_mileage INTEGER CHECK (release_mileage IS NULL OR release_mileage >= 0),
+    release_fuel_level TEXT CHECK (
+      release_fuel_level IS NULL OR release_fuel_level IN ('Full', 'Full-', '3/4+', '3/4', '3/4-', '1/2+', '1/2', '1/2-', '1/4+', '1/4', '1/4-', 'Empty+', 'Empty')
+    ),
+    closing_checklist_by TEXT,
+    release_notes TEXT NOT NULL DEFAULT '',
+    released_at TEXT,
+    released_by INTEGER REFERENCES users(id),
+    release_device_time TEXT,
     created_by INTEGER NOT NULL REFERENCES users(id),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   )`,
   `CREATE INDEX IF NOT EXISTS idx_subhires_vehicle ON subhire_receipts(vehicle_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_subhires_checklist ON subhire_receipts(checklist_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_subhires_status ON subhire_receipts(status, created_at)`,
 ];
 
 async function ensureSchemaTables(db: D1DatabaseLike): Promise<void> {
@@ -751,6 +761,39 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     }
   } catch (err) {
     console.warn('Driver schema migration check warning:', err);
+  }
+
+  // Additive migration for subhire_receipts release columns
+  try {
+    const subCols = await db.prepare('PRAGMA table_info(subhire_receipts)').all<{ name: string }>();
+    const existingSubCols = new Set(subCols.results.map((r) => r.name));
+    const subMigrations: Array<[string, string]> = [
+      ['release_mileage', 'ALTER TABLE subhire_receipts ADD COLUMN release_mileage INTEGER'],
+      ['release_fuel_level', 'ALTER TABLE subhire_receipts ADD COLUMN release_fuel_level TEXT'],
+      ['closing_checklist_by', 'ALTER TABLE subhire_receipts ADD COLUMN closing_checklist_by TEXT'],
+      ['release_notes', "ALTER TABLE subhire_receipts ADD COLUMN release_notes TEXT NOT NULL DEFAULT ''"],
+      ['released_at', 'ALTER TABLE subhire_receipts ADD COLUMN released_at TEXT'],
+      ['released_by', 'ALTER TABLE subhire_receipts ADD COLUMN released_by INTEGER REFERENCES users(id)'],
+      ['release_device_time', 'ALTER TABLE subhire_receipts ADD COLUMN release_device_time TEXT'],
+    ];
+    for (const [col, sql] of subMigrations) {
+      if (!existingSubCols.has(col)) {
+        try {
+          await db.prepare(sql).run();
+        } catch {
+          // Ignore if column already exists
+        }
+      }
+    }
+    try {
+      await db
+        .prepare('CREATE INDEX IF NOT EXISTS idx_subhires_status ON subhire_receipts(status, created_at)')
+        .run();
+    } catch {
+      // Ignore
+    }
+  } catch (err) {
+    console.warn('Subhire schema migration check warning:', err);
   }
 
   // Ensure all default settings keys exist

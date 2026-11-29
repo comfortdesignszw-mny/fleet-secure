@@ -5,9 +5,14 @@ import {
   VEHICLE_TYPE_TO_CLASS,
   evaluateChecklistVehicleMatch,
   formatSubhiredMakeModel,
+  normalizeMatchName,
+  normalizeMatchReg,
+  normalizeMatchVehicleType,
   toHarareYmd,
+  type ChecklistStatus,
   type CreateSubhirePayload,
   type FuelLevel,
+  type ReleaseSubhirePayload,
   type SubhireReceipt,
   type UserPublic,
   type Vehicle,
@@ -39,6 +44,18 @@ function mapSubhireRow(row: Record<string, unknown>): SubhireReceipt {
     status: (row.status as 'ACTIVE' | 'RETURNED') || 'ACTIVE',
     received_at: String(row.received_at),
     device_time: row.device_time ? String(row.device_time) : null,
+    release_mileage:
+      row.release_mileage !== null && row.release_mileage !== undefined
+        ? Number(row.release_mileage)
+        : null,
+    release_fuel_level: row.release_fuel_level ? (row.release_fuel_level as FuelLevel) : null,
+    closing_checklist_by: row.closing_checklist_by ? String(row.closing_checklist_by) : null,
+    release_notes: row.release_notes ? String(row.release_notes) : '',
+    released_at: row.released_at ? String(row.released_at) : null,
+    released_by:
+      row.released_by !== null && row.released_by !== undefined ? Number(row.released_by) : null,
+    released_by_name: row.released_by_name ? String(row.released_by_name) : undefined,
+    release_device_time: row.release_device_time ? String(row.release_device_time) : null,
     created_by: Number(row.created_by),
     created_by_name: row.created_by_name ? String(row.created_by_name) : undefined,
     created_at: String(row.created_at),
@@ -50,6 +67,14 @@ function mapSubhireRow(row: Record<string, unknown>): SubhireReceipt {
     checklist_hirer_type: row.checklist_hirer_type
       ? (row.checklist_hirer_type as 'renter' | 'owner')
       : null,
+    checklist_status: row.checklist_status ? (String(row.checklist_status) as ChecklistStatus) : null,
+    vehicle_current_mileage:
+      row.vehicle_current_mileage !== null && row.vehicle_current_mileage !== undefined
+        ? Number(row.vehicle_current_mileage)
+        : undefined,
+    vehicle_current_fuel: row.vehicle_current_fuel ? (row.vehicle_current_fuel as FuelLevel) : null,
+    open_trip_id:
+      row.open_trip_id !== null && row.open_trip_id !== undefined ? Number(row.open_trip_id) : null,
   };
 }
 
@@ -57,13 +82,20 @@ const SUBHIRE_SELECT = `
   SELECT
     sr.*,
     v.reg_number, v.make_model, v.vehicle_type, v.vehicle_class,
+    v.last_known_mileage AS vehicle_current_mileage,
+    v.last_fuel_level AS vehicle_current_fuel,
+    ot.id AS open_trip_id,
     u.full_name AS created_by_name,
+    ru.full_name AS released_by_name,
     chk.hirer_name AS checklist_hirer_name,
-    chk.hirer_type AS checklist_hirer_type
+    chk.hirer_type AS checklist_hirer_type,
+    chk.status AS checklist_status
   FROM subhire_receipts sr
   JOIN vehicles v ON v.id = sr.vehicle_id
   JOIN users u ON u.id = sr.created_by
-  LEFT JOIN checklists chk ON chk.id = sr.checklist_id
+  LEFT JOIN users ru ON ru.id = sr.released_by
+  LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.status = 'OPEN'
+  LEFT JOIN checklists chk ON chk.id = sr.checklist_id AND chk.deleted_at IS NULL
 `;
 
 export function registerSubhireRoutes(
@@ -75,8 +107,20 @@ export function registerSubhireRoutes(
   app.get('/subhires', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
     const limit = Math.min(200, Math.max(1, Number(c.req.query('limit') || 50)));
-    const whereSql = actor.role === 'DRIVER' ? 'WHERE sr.created_by = ?' : '';
-    const params: unknown[] = actor.role === 'DRIVER' ? [actor.id, limit] : [limit];
+    const statusFilter = String(c.req.query('status') || '').trim().toUpperCase();
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (actor.role === 'DRIVER') {
+      clauses.push('sr.created_by = ?');
+      params.push(actor.id);
+    }
+    if (statusFilter === 'ACTIVE' || statusFilter === 'RETURNED') {
+      clauses.push('sr.status = ?');
+      params.push(statusFilter);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    params.push(limit);
 
     const { results } = await c.env.DB.prepare(
       `${SUBHIRE_SELECT}
@@ -88,6 +132,24 @@ export function registerSubhireRoutes(
       .all<Record<string, unknown>>();
 
     return c.json({ items: results.map(mapSubhireRow) });
+  });
+
+  app.get('/subhires/:id', requireAuth, requirePinChanged(), async (c) => {
+    const actor = c.get('user')!;
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id) || id <= 0) {
+      return c.json({ error: 'Invalid subhire receipt ID.' }, 400);
+    }
+    const row = await c.env.DB.prepare(`${SUBHIRE_SELECT} WHERE sr.id = ?`)
+      .bind(id)
+      .first<Record<string, unknown>>();
+    if (!row) {
+      return c.json({ error: 'Subhire receipt not found.' }, 404);
+    }
+    if (actor.role === 'DRIVER' && Number(row.created_by) !== actor.id) {
+      return c.json({ error: 'You do not have permission to view this subhire receipt.' }, 403);
+    }
+    return c.json({ receipt: mapSubhireRow(row) });
   });
 
   app.post('/subhires', requireAuth, requirePinChanged(), async (c) => {
@@ -464,5 +526,231 @@ export function registerSubhireRoutes(
     }
 
     return c.json({ receipt, vehicle: mappedVehicle }, 201);
+  });
+
+  app.post('/subhires/:id/release', requireAuth, requirePinChanged(), async (c) => {
+    const actor = c.get('user')!;
+    const receiptId = Number(c.req.param('id'));
+    if (!Number.isInteger(receiptId) || receiptId <= 0) {
+      return c.json({ error: 'Invalid subhire receipt ID.' }, 400);
+    }
+
+    const existingRow = await c.env.DB.prepare(`${SUBHIRE_SELECT} WHERE sr.id = ?`)
+      .bind(receiptId)
+      .first<Record<string, unknown>>();
+    if (!existingRow) {
+      return c.json({ error: 'Subhire receipt record not found.' }, 404);
+    }
+    if (actor.role === 'DRIVER' && Number(existingRow.created_by) !== actor.id) {
+      return c.json({ error: 'You can only release subhired vehicles that you logged.' }, 403);
+    }
+    if (String(existingRow.status) !== 'ACTIVE') {
+      return c.json({ error: 'This subhired vehicle has already been released to the owner.' }, 409);
+    }
+
+    const existingReceipt = mapSubhireRow(existingRow);
+
+    if (existingReceipt.open_trip_id) {
+      return c.json(
+        {
+          error: `${existingReceipt.reg_number} is currently out on active Trip #${existingReceipt.open_trip_id}. Record that trip return first before releasing to the owner.`,
+        },
+        400
+      );
+    }
+
+    let body: ReleaseSubhirePayload;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid release request payload.' }, 400);
+    }
+
+    const releaseMileage = Number(body.release_mileage);
+    const fuelOut = body.fuel_out;
+    const closingChecklistBy = String(body.closing_checklist_by || '').trim();
+    const releaseNotes = String(body.notes || '').trim();
+    const deviceTime = body.device_time ? String(body.device_time).trim() : null;
+
+    if (!Number.isInteger(releaseMileage) || releaseMileage < 0) {
+      return c.json({ error: 'Mileage out when releasing must be a whole number 0 or greater.' }, 400);
+    }
+    if (releaseMileage < existingReceipt.received_mileage) {
+      return c.json(
+        {
+          error: `Mileage out (${releaseMileage.toLocaleString()} km) cannot be less than mileage when received (${existingReceipt.received_mileage.toLocaleString()} km).`,
+        },
+        400
+      );
+    }
+    if (!fuelOut || !(FUEL_LEVELS as readonly string[]).includes(fuelOut)) {
+      return c.json({ error: 'Select the fuel level out when releasing to the owner.' }, 400);
+    }
+    if (!closingChecklistBy) {
+      return c.json({ error: 'Enter the name of the person who completed the release checklist.' }, 400);
+    }
+
+    let nextChecklistId = existingReceipt.checklist_id;
+    if (body.checklist_id !== undefined && body.checklist_id !== null && Number(body.checklist_id) !== 0) {
+      const candidateId = Number(body.checklist_id);
+      if (!Number.isInteger(candidateId) || candidateId <= 0) {
+        return c.json({ error: 'Invalid linked checklist ID.' }, 400);
+      }
+      const chkRow = await c.env.DB.prepare(
+        `SELECT id, hirer_type, hirer_name, vehicle_id, reg_number, vehicle_type, created_by, deleted_at
+         FROM checklists WHERE id = ?`
+      )
+        .bind(candidateId)
+        .first<{
+          id: number;
+          hirer_type: string;
+          hirer_name: string;
+          vehicle_id: number;
+          reg_number: string;
+          vehicle_type: string;
+          created_by: number;
+          deleted_at: string | null;
+        }>();
+      if (!chkRow || chkRow.deleted_at) {
+        return c.json({ error: 'Selected checklist was not found.' }, 404);
+      }
+      if (actor.role === 'DRIVER' && Number(chkRow.created_by) !== actor.id) {
+        return c.json({ error: 'You can only link checklists that you created.' }, 403);
+      }
+      if (chkRow.hirer_type !== 'owner') {
+        return c.json({ error: "Only checklists with Owner's Name in Section A can be linked to Subhirer releases." }, 400);
+      }
+      if (normalizeMatchReg(chkRow.reg_number) !== normalizeMatchReg(existingReceipt.reg_number)) {
+        return c.json(
+          { error: `Checklist registration (${chkRow.reg_number}) must match vehicle registration (${existingReceipt.reg_number}).` },
+          400
+        );
+      }
+      if (normalizeMatchVehicleType(chkRow.vehicle_type) !== normalizeMatchVehicleType(existingReceipt.vehicle_type)) {
+        return c.json(
+          { error: `Checklist vehicle type (${chkRow.vehicle_type}) must match vehicle type (${existingReceipt.vehicle_type}).` },
+          400
+        );
+      }
+      if (normalizeMatchName(chkRow.hirer_name) !== normalizeMatchName(existingReceipt.subhirer_name)) {
+        return c.json(
+          { error: `Checklist Owner's Name (${chkRow.hirer_name}) must match Subhirer Name (${existingReceipt.subhirer_name}).` },
+          400
+        );
+      }
+      nextChecklistId = candidateId;
+    }
+
+    const nowIso = new Date().toISOString();
+
+    await c.env.DB.prepare(
+      `UPDATE subhire_receipts
+       SET status = 'RETURNED',
+           checklist_id = COALESCE(?, checklist_id),
+           release_mileage = ?,
+           release_fuel_level = ?,
+           closing_checklist_by = ?,
+           release_notes = ?,
+           released_at = ?,
+           released_by = ?,
+           release_device_time = ?
+       WHERE id = ?`
+    )
+      .bind(
+        nextChecklistId,
+        releaseMileage,
+        fuelOut,
+        closingChecklistBy,
+        releaseNotes,
+        nowIso,
+        actor.id,
+        deviceTime,
+        receiptId
+      )
+      .run();
+
+    // Update vehicle odometer & fuel; archive subhired vehicle from active dispatch if no other active receipt remains
+    const otherActive = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM subhire_receipts WHERE vehicle_id = ? AND status = 'ACTIVE' AND id != ?`
+    )
+      .bind(existingReceipt.vehicle_id, receiptId)
+      .first<{ cnt: number }>();
+    const isSubhiredVehicle = /\(subhired\)$/i.test(existingReceipt.make_model.trim());
+    const shouldArchive = isSubhiredVehicle && Number(otherActive?.cnt ?? 0) === 0;
+
+    await c.env.DB.prepare(
+      `UPDATE vehicles
+       SET last_known_mileage = CASE WHEN ? > last_known_mileage THEN ? ELSE last_known_mileage END,
+           last_closing_mileage = ?,
+           last_fuel_level = ?,
+           active = CASE WHEN ? = 1 THEN 0 ELSE active END
+       WHERE id = ?`
+    )
+      .bind(
+        releaseMileage,
+        releaseMileage,
+        releaseMileage,
+        fuelOut,
+        shouldArchive ? 1 : 0,
+        existingReceipt.vehicle_id
+      )
+      .run();
+
+    const updatedRow = await c.env.DB.prepare(`${SUBHIRE_SELECT} WHERE sr.id = ?`)
+      .bind(receiptId)
+      .first<Record<string, unknown>>();
+    const vehicleRow = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ?')
+      .bind(existingReceipt.vehicle_id)
+      .first<Record<string, unknown>>();
+
+    const receipt = mapSubhireRow(updatedRow!);
+    const mappedVehicle: Vehicle = mapVehicleRow({
+      ...vehicleRow!,
+      open_trip_id: null,
+      open_trip_type: null,
+    });
+
+    await recordAudit(c.env.DB, {
+      userId: actor.id,
+      username: actor.username,
+      userRole: actor.role,
+      action: 'SUBHIRE_VEHICLE_RELEASED',
+      entity: 'subhire_receipts',
+      entityId: receiptId,
+      oldValue: {
+        status: existingReceipt.status,
+        received_mileage: existingReceipt.received_mileage,
+        fuel_level: existingReceipt.fuel_level,
+        checklist_id: existingReceipt.checklist_id,
+      },
+      newValue: {
+        status: 'RETURNED',
+        vehicle_id: receipt.vehicle_id,
+        reg_number: receipt.reg_number,
+        make_model: receipt.make_model,
+        subhirer_name: receipt.subhirer_name,
+        release_mileage: releaseMileage,
+        release_fuel_level: fuelOut,
+        closing_checklist_by: closingChecklistBy,
+        checklist_id: receipt.checklist_id,
+        released_at: nowIso,
+        archived_vehicle: shouldArchive,
+      },
+      ip: getClientIp(c),
+      userAgent: getUserAgent(c),
+    });
+
+    await notifyManagersInApp(
+      c.env.DB,
+      {
+        eventType: 'SUBHIRE_VEHICLE_RELEASED',
+        priority: 'NORMAL',
+        title: `Subhired Vehicle Released: ${receipt.reg_number}`,
+        body: `${actor.full_name} released ${receipt.reg_number} (${receipt.make_model}) back to owner ${receipt.subhirer_name} at ${releaseMileage.toLocaleString()} km (Fuel ${fuelOut}).`,
+      },
+      { env: c.env }
+    );
+
+    return c.json({ receipt, vehicle: mappedVehicle });
   });
 }

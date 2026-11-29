@@ -7,7 +7,9 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardCheck,
   Clock,
+  FilePlus2,
   HelpCircle,
   Link2,
   Lock,
@@ -718,6 +720,36 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
     }
   };
 
+  const openCreateRenterChecklist = () => {
+    setShowLinkChecklistModal(false);
+    setConfirming(false);
+    if (!onStartCreateChecklist) return;
+    const parsedDays = Number(daysHired);
+    onStartCreateChecklist({
+      hirer_type: 'renter',
+      vehicle_id: selectedVehicle?.id,
+      hirer_name: clientName.trim(),
+      representative: selectedDriver?.full_name || pendingDriver?.full_name || '',
+      cell: selectedDriver?.phone || pendingDriver?.phone || '',
+      days: Number.isInteger(parsedDays) && parsedDays >= 1 ? parsedDays : 1,
+      mileage_out:
+        mileageOut.trim() !== '' && Number.isInteger(Number(mileageOut))
+          ? Number(mileageOut)
+          : undefined,
+      fuel_out: fuelOut || null,
+      new_vehicle: pendingVehicle
+        ? {
+            vehicle_type: pendingVehicle.vehicle_type,
+            make_model: pendingVehicle.make_model,
+            reg_number: pendingVehicle.reg_number,
+            condition: pendingVehicle.condition,
+            last_known_mileage: pendingVehicle.last_known_mileage,
+          }
+        : undefined,
+      returnTarget: { kind: 'HIRE' },
+    });
+  };
+
   const handleFinalSave = async () => {
     if ((!selectedVehicle && !pendingVehicle) || (!selectedDriver && !pendingDriver) || !fuelOut) {
       return;
@@ -939,6 +971,43 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
             </div>
           )}
 
+          {tripType === 'HIRE' && !linkedChecklist && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-4 space-y-2.5 text-sm text-amber-950">
+              <div className="flex items-start gap-2.5">
+                <ClipboardCheck className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />
+                <div>
+                  <div className="font-bold">Renter&apos;s Checklist Prompt</div>
+                  <p className="mt-0.5 text-xs leading-relaxed">
+                    No Renter&apos;s Checklist is linked to this rental yet. Complete or link the 25-point inspection &amp; Renter sign-off for{' '}
+                    <strong className="font-mono">{effectiveVehicleReg}</strong> before or right after saving.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2 pl-7">
+                {onStartCreateChecklist && (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={openCreateRenterChecklist}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-cyan-400 bg-cyan-50 px-3 text-xs font-semibold text-blue-950 hover:bg-cyan-100"
+                  >
+                    <FilePlus2 className="h-3.5 w-3.5 text-cyan-700" aria-hidden="true" />
+                    <span>Complete Renter&apos;s Checklist First</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setShowLinkChecklistModal(true)}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 text-xs font-semibold text-amber-950 hover:bg-amber-100"
+                >
+                  <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Link Existing Checklist</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row gap-3 pt-2">
             <button
               type="button"
@@ -959,6 +1028,40 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
             </button>
           </div>
         </div>
+
+        {showLinkChecklistModal && tripType === 'HIRE' && (
+          <LinkChecklistModal
+            hirerType="renter"
+            vehicleId={selectedVehicle?.id ?? null}
+            regNumber={effectiveVehicleReg}
+            vehicleType={effectiveVehicleType}
+            partyName={clientName}
+            logDateYmd={toHarareYmd(new Date())}
+            selectedChecklistId={linkedChecklist?.id ?? null}
+            onSelect={(chk) => {
+              setLinkedChecklist({
+                id: chk.id,
+                hirer_type: chk.hirer_type,
+                reg_number: chk.reg_number,
+                vehicle_type: chk.vehicle_type,
+                hirer_name: chk.hirer_name,
+                hire_date: chk.hire_date,
+                created_at: chk.created_at,
+                status: chk.status,
+                vehicle_id: chk.vehicle_id,
+              });
+              if (!clientName.trim() && chk.hirer_name) {
+                setClientName(chk.hirer_name);
+              }
+              if (!checklistBy.trim() && chk.created_by_name) {
+                setChecklistBy(chk.created_by_name);
+              }
+              setShowLinkChecklistModal(false);
+            }}
+            onCreateNew={openCreateRenterChecklist}
+            onClose={() => setShowLinkChecklistModal(false)}
+          />
+        )}
       </div>
     );
   }
@@ -1875,7 +1978,7 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
                 placeholder={tripType === 'ERRAND' ? 'Optional for errands' : 'Name of person checking'}
                 className="cyan-glow-input block w-full min-h-[48px] rounded-xl border border-blue-200 px-3.5 text-base text-blue-950"
               />
-              {tripType === 'HIRE' && linkedChecklist && (
+              {tripType === 'HIRE' && linkedChecklist ? (
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs text-emerald-950">
                     <span>
@@ -1905,7 +2008,36 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
                     </div>
                   )}
                 </div>
-              )}
+              ) : tripType === 'HIRE' ? (
+                <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-3.5 space-y-2 text-xs text-amber-950">
+                  <div className="flex items-start gap-2">
+                    <ClipboardCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                    <span>
+                      <strong>Renter&apos;s Checklist Prompt:</strong> Please link or create the Section F vehicle checklist and Renter&apos;s check-out signature for this rental.
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2 pl-6">
+                    <button
+                      type="button"
+                      onClick={() => setShowLinkChecklistModal(true)}
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 text-xs font-semibold text-amber-950 hover:bg-amber-100"
+                    >
+                      <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Link Renter&apos;s Checklist</span>
+                    </button>
+                    {onStartCreateChecklist && (
+                      <button
+                        type="button"
+                        onClick={openCreateRenterChecklist}
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-cyan-300 bg-cyan-50 px-2.5 text-xs font-semibold text-blue-950 hover:bg-cyan-100"
+                      >
+                        <FilePlus2 className="h-3.5 w-3.5 text-cyan-700" aria-hidden="true" />
+                        <span>Create Renter&apos;s Checklist</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             {/* Notes */}
@@ -1962,31 +2094,7 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
             }
             setShowLinkChecklistModal(false);
           }}
-          onCreateNew={() => {
-            setShowLinkChecklistModal(false);
-            if (!onStartCreateChecklist) return;
-            const parsedDays = Number(daysHired);
-            onStartCreateChecklist({
-              hirer_type: 'renter',
-              vehicle_id: selectedVehicle?.id,
-              hirer_name: clientName.trim(),
-              representative: selectedDriver?.full_name || pendingDriver?.full_name || '',
-              cell: selectedDriver?.phone || pendingDriver?.phone || '',
-              days: Number.isInteger(parsedDays) && parsedDays >= 1 ? parsedDays : 1,
-              mileage_out: mileageOut.trim() !== '' && Number.isInteger(Number(mileageOut)) ? Number(mileageOut) : undefined,
-              fuel_out: fuelOut || null,
-              new_vehicle: pendingVehicle
-                ? {
-                    vehicle_type: pendingVehicle.vehicle_type,
-                    make_model: pendingVehicle.make_model,
-                    reg_number: pendingVehicle.reg_number,
-                    condition: pendingVehicle.condition,
-                    last_known_mileage: pendingVehicle.last_known_mileage,
-                  }
-                : undefined,
-              returnTarget: { kind: 'HIRE' },
-            });
-          }}
+          onCreateNew={openCreateRenterChecklist}
           onClose={() => setShowLinkChecklistModal(false)}
         />
       )}

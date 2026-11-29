@@ -24,6 +24,7 @@ import type {
   NotificationRecipient,
   NotificationRecord,
   PartsPurchaseRequest,
+  ReleaseSubhirePayload,
   ReportPreviewData,
   ReportType,
   ExportFormat,
@@ -963,14 +964,32 @@ export const api = {
   getChecklistPdfUrl: (checklistId: number) => `/api/checklists/${checklistId}/pdf`,
 
   // ---------------- SUBHIRED VEHICLES ----------------
-  listSubhires: (limit = 50) =>
-    request<{ items: SubhireReceipt[] }>(`/subhires?limit=${limit}`),
+  listSubhires: (limit = 50, status?: 'ACTIVE' | 'RETURNED') => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (status) qs.set('status', status);
+    return request<{ items: SubhireReceipt[] }>(`/subhires?${qs.toString()}`);
+  },
+
+  getSubhire: (id: number) => request<{ receipt: SubhireReceipt }>(`/subhires/${id}`),
 
   createSubhire: async (payload: CreateSubhirePayload) => {
     const res = await request<{ receipt: SubhireReceipt; vehicle: Vehicle }>('/subhires', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+    requestNotificationsRefresh();
+    notifyMaintenanceUpdated();
+    return res;
+  },
+
+  releaseSubhire: async (id: number, payload: ReleaseSubhirePayload) => {
+    const res = await request<{ receipt: SubhireReceipt; vehicle: Vehicle }>(
+      `/subhires/${id}/release`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
     requestNotificationsRefresh();
     notifyMaintenanceUpdated();
     return res;

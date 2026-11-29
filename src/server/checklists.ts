@@ -749,6 +749,28 @@ export function registerChecklistRoutes(
       }
     }
 
+    const rawSubhireId =
+      body.subhire_id !== undefined && body.subhire_id !== null && Number(body.subhire_id) !== 0
+        ? Number(body.subhire_id)
+        : null;
+    if (rawSubhireId !== null && (!Number.isInteger(rawSubhireId) || rawSubhireId <= 0)) {
+      return c.json({ error: 'Invalid linked subhire receipt ID.' }, 400);
+    }
+    let subhireRow: { id: number; vehicle_id: number; created_by: number } | null = null;
+    if (rawSubhireId !== null) {
+      subhireRow = await c.env.DB.prepare(
+        'SELECT id, vehicle_id, created_by FROM subhire_receipts WHERE id = ?'
+      )
+        .bind(rawSubhireId)
+        .first<{ id: number; vehicle_id: number; created_by: number }>();
+      if (!subhireRow) {
+        return c.json({ error: 'Linked subhire receipt was not found.' }, 404);
+      }
+      if (actor.role === 'DRIVER' && Number(subhireRow.created_by) !== actor.id) {
+        return c.json({ error: 'You can only link checklists to subhire receipts that you created.' }, 403);
+      }
+    }
+
     // Resolve or add inline vehicle in Vehicle Directory
     let vehicleRow: Record<string, unknown> | null = null;
     let vehicleCreatedInline = false;
@@ -810,8 +832,8 @@ export function registerChecklistRoutes(
         .bind(vIns.meta.last_row_id)
         .first<Record<string, unknown>>();
       vehicleCreatedInline = true;
-    } else if (body.vehicle_id || tripRow?.vehicle_id) {
-      const targetVehicleId = Number(body.vehicle_id || tripRow!.vehicle_id);
+    } else if (body.vehicle_id || tripRow?.vehicle_id || subhireRow?.vehicle_id) {
+      const targetVehicleId = Number(body.vehicle_id || tripRow?.vehicle_id || subhireRow?.vehicle_id);
       vehicleRow = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ?')
         .bind(targetVehicleId)
         .first<Record<string, unknown>>();
@@ -1011,6 +1033,13 @@ export function registerChecklistRoutes(
         .bind(checklistId, tripId)
         .run();
     }
+    if (subhireRow !== null) {
+      await c.env.DB.prepare(
+        `UPDATE subhire_receipts SET checklist_id = COALESCE(checklist_id, ?) WHERE id = ?`
+      )
+        .bind(checklistId, subhireRow.id)
+        .run();
+    }
 
     const detail = await fetchChecklistDetail(c.env.DB, checklistId);
 
@@ -1024,6 +1053,7 @@ export function registerChecklistRoutes(
       newValue: {
         checklist_id: checklistId,
         trip_id: tripId,
+        subhire_id: subhireRow?.id ?? null,
         vehicle_id: vehicleId,
         reg_number: regNumber,
         hirer_type: hirerType,

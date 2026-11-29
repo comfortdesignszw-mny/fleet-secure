@@ -7,7 +7,9 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardCheck,
   Clock,
+  FilePlus2,
   HelpCircle,
   Link2,
   Lock,
@@ -400,6 +402,7 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
 
   const handleCreateNewLinkedChecklist = () => {
     setShowLinkModal(false);
+    setConfirming(false);
     if (!onStartCreateChecklist) return;
     const odometerNum = Number(receivedMileage || startingOdometer || 0);
     onStartCreateChecklist({
@@ -661,6 +664,42 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
             )}
           </dl>
 
+          {!linkedChecklist && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-4 space-y-2.5 text-sm text-amber-950">
+              <div className="flex items-start gap-2.5">
+                <ClipboardCheck className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />
+                <div>
+                  <div className="font-bold">Owner&apos;s Checklist Prompt</div>
+                  <p className="mt-0.5 text-xs leading-relaxed">
+                    No Owner&apos;s Checklist is linked yet for receiving <strong className="font-mono">{displayReg}</strong>. Complete or link an Owner&apos;s Check-In Slip before saving, or create it immediately after saving.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2 pl-7">
+                {onStartCreateChecklist && (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={handleCreateNewLinkedChecklist}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-cyan-400 bg-cyan-50 px-3 text-xs font-semibold text-blue-950 hover:bg-cyan-100"
+                  >
+                    <FilePlus2 className="h-3.5 w-3.5 text-cyan-700" aria-hidden="true" />
+                    <span>Complete Owner&apos;s Checklist First</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setShowLinkModal(true)}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 text-xs font-semibold text-amber-950 hover:bg-amber-100"
+                >
+                  <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Link Existing Checklist</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row gap-3 pt-2">
             <button
               type="button"
@@ -681,6 +720,21 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
             </button>
           </div>
         </div>
+
+        {showLinkModal && (
+          <LinkChecklistModal
+            hirerType="owner"
+            vehicleId={vehicleEntryMode === 'existing' && selectedExistingVehicle ? selectedExistingVehicle.id : null}
+            regNumber={effectiveSubhireReg}
+            vehicleType={effectiveSubhireType}
+            partyName={subhirerName}
+            logDateYmd={toHarareYmd(new Date())}
+            selectedChecklistId={linkedChecklist?.id ?? null}
+            onSelect={handleSelectLinkedChecklist}
+            onCreateNew={handleCreateNewLinkedChecklist}
+            onClose={() => setShowLinkModal(false)}
+          />
+        )}
       </div>
     );
   }
@@ -1152,7 +1206,7 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
             placeholder="Name of person checking the received vehicle"
             className="cyan-glow-input block w-full min-h-[48px] rounded-xl border border-blue-200 px-3.5 text-base text-blue-950"
           />
-          {linkedChecklist && (
+          {linkedChecklist ? (
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-300 bg-cyan-50/70 px-3.5 py-2.5 text-xs text-blue-950">
                 <div>
@@ -1179,6 +1233,35 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
                   <span>{linkedChecklistMatch.reasons[0]}</span>
                 </div>
               )}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-3.5 space-y-2 text-xs text-amber-950">
+              <div className="flex items-start gap-2">
+                <ClipboardCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                <span>
+                  <strong>Owner&apos;s Checklist Prompt:</strong> Complete or link an Owner&apos;s Check-In Slip (Section A: Owner&apos;s Name) when receiving a subhired vehicle.
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2 pl-6">
+                <button
+                  type="button"
+                  onClick={() => setShowLinkModal(true)}
+                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 text-xs font-semibold text-amber-950 hover:bg-amber-100"
+                >
+                  <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Link Owner&apos;s Checklist</span>
+                </button>
+                {onStartCreateChecklist && (
+                  <button
+                    type="button"
+                    onClick={handleCreateNewLinkedChecklist}
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-cyan-300 bg-cyan-50 px-2.5 text-xs font-semibold text-blue-950 hover:bg-cyan-100"
+                  >
+                    <FilePlus2 className="h-3.5 w-3.5 text-cyan-700" aria-hidden="true" />
+                    <span>Create Owner&apos;s Checklist</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>

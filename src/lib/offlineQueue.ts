@@ -7,6 +7,7 @@ import type {
   CreateTripOutPayload,
   Driver,
   FuelLevel,
+  ReleaseSubhirePayload,
   SubhireReceipt,
   TripFlag,
   TripSummary,
@@ -111,6 +112,14 @@ export type QueuedTripEntry =
       createdAtDevice: string;
       payload: CreateSubhirePayload;
       lastError?: string | null;
+    }
+  | {
+      id: string;
+      kind: 'SUBHIRE_RELEASE';
+      summaryLabel: string;
+      createdAtDevice: string;
+      payload: { receipt_id: number; payload: ReleaseSubhirePayload };
+      lastError?: string | null;
     };
 
 function notifyQueueChanged() {
@@ -199,6 +208,10 @@ export interface OfflineSyncHandlers {
   createSubhire?: (
     payload: CreateSubhirePayload
   ) => Promise<{ receipt: SubhireReceipt; vehicle: Vehicle }>;
+  releaseSubhire?: (
+    receiptId: number,
+    payload: ReleaseSubhirePayload
+  ) => Promise<{ receipt: SubhireReceipt; vehicle: Vehicle }>;
 }
 
 const defaultHandlers: OfflineSyncHandlers = {
@@ -209,6 +222,7 @@ const defaultHandlers: OfflineSyncHandlers = {
   createChecklist: (payload) => api.createChecklist(payload),
   completeChecklist: (checklistId, payload) => api.completeChecklist(checklistId, payload),
   createSubhire: (payload) => api.createSubhire(payload),
+  releaseSubhire: (receiptId, payload) => api.releaseSubhire(receiptId, payload),
 };
 
 let inFlightFlushPromise: Promise<SyncFlushResult> | null = null;
@@ -255,6 +269,10 @@ async function runFlushOfflineQueue(
       } else if (item.kind === 'SUBHIRE_CREATE') {
         const sendSubhire = handlers.createSubhire ?? ((p) => api.createSubhire(p));
         await sendSubhire(item.payload);
+      } else if (item.kind === 'SUBHIRE_RELEASE') {
+        const sendRelease =
+          handlers.releaseSubhire ?? ((id, p) => api.releaseSubhire(id, p));
+        await sendRelease(item.payload.receipt_id, item.payload.payload);
       }
       syncedCount++;
     } catch (err) {

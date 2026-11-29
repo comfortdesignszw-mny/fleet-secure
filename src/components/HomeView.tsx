@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowDownToLine,
+  ArrowUpFromLine,
   ArrowUpRight,
   Car,
   CheckCircle2,
@@ -41,15 +42,22 @@ import {
 import {
   ROLE_LABELS,
   formatHarareTime,
+  toHarareYmd,
   type ChecklistSummary,
+  type SubhireReceipt,
   type TripFlag,
   type TripSummary,
   type TripType,
   type UserPublic,
+  type Vehicle,
 } from '../shared/types';
 import type { ChecklistPrefill } from './ChecklistsView';
 import { DashboardView } from './DashboardView';
 import { SubhireReceiveForm } from './SubhireReceiveForm';
+import {
+  SubhireReleaseForm,
+  type SubhireReleaseChecklistTarget,
+} from './SubhireReleaseForm';
 import { TripInForm, type TripReturnChecklistTarget } from './TripInForm';
 import { TripOutForm } from './TripOutForm';
 
@@ -69,7 +77,10 @@ export type NavSection =
   | 'change-pin';
 
 export interface PendingYardRestore {
-  mode: { kind: 'OUT'; tripType: 'HIRE' } | { kind: 'SUBHIRE' };
+  mode:
+    | { kind: 'OUT'; tripType: 'HIRE' }
+    | { kind: 'SUBHIRE' }
+    | { kind: 'SUBHIRE_RELEASE'; receiptId?: number };
   linkedChecklist: ChecklistSummary | null;
 }
 
@@ -90,12 +101,18 @@ interface HomeViewProps {
     flags: TripFlag[],
     target: TripReturnChecklistTarget
   ) => void;
+  onSavedSubhireReleaseAndOpenChecklist?: (
+    receipt: SubhireReceipt,
+    vehicle: Vehicle,
+    target: SubhireReleaseChecklistTarget
+  ) => void;
 }
 
 type ActiveYardMode =
   | { kind: 'OUT'; tripType: TripType }
   | { kind: 'IN'; tripType: TripType; tripId?: number | null }
   | { kind: 'SUBHIRE' }
+  | { kind: 'SUBHIRE_RELEASE'; receiptId?: number | null }
   | null;
 
 function getHarareTodayDateStr(): string {
@@ -132,6 +149,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onStartCreateChecklist,
   onOpenChecklist,
   onSavedReturnAndOpenChecklist,
+  onSavedSubhireReleaseAndOpenChecklist,
 }) => {
   const [mode, setMode] = useState<ActiveYardMode>(null);
   const [restoredChecklist, setRestoredChecklist] = useState<ChecklistSummary | null>(null);
@@ -150,6 +168,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
     message: string;
     flags: TripFlag[];
     tripId: number | null;
+    checklistPrompt?: {
+      text: string;
+      buttonLabel: string;
+      onClick: () => void;
+    };
   } | null>(null);
 
   const dueReturns = useMemo(() => {
@@ -328,6 +351,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
       icon: ArrowDownToLine,
       badgeClass: 'from-indigo-600 to-cyan-500',
     },
+    {
+      label: 'Release Subhirer Vehicle to the Owner',
+      hint: 'Mileage out, fuel out & close subhire',
+      mode: { kind: 'SUBHIRE_RELEASE' },
+      icon: ArrowUpFromLine,
+      badgeClass: 'from-blue-700 to-indigo-600',
+    },
   ];
 
   const handleLoadDemoData = async () => {
@@ -384,14 +414,120 @@ export const HomeView: React.FC<HomeViewProps> = ({
         onSaved={(receipt, vehicle) => {
           setRestoredChecklist(null);
           setMode(null);
+          const ownerChecklistPrompt =
+            !receipt.checklist_id && onStartCreateChecklist
+              ? {
+                  text: `Complete an Owner's Checklist for ${vehicle.reg_number} (${receipt.subhirer_name}) to record intake condition and Owner sign-off.`,
+                  buttonLabel: "Complete Owner's Checklist",
+                  onClick: () =>
+                    onStartCreateChecklist({
+                      subhire_id: receipt.id,
+                      vehicle_id: vehicle.id,
+                      vehicle_reg: vehicle.reg_number,
+                      vehicle_make_model: vehicle.make_model,
+                      vehicle_type: vehicle.vehicle_type,
+                      hirer_type: 'owner',
+                      hirer_name: receipt.subhirer_name,
+                      representative: receipt.representative,
+                      cell: receipt.phone,
+                      hire_date: toHarareYmd(receipt.received_at),
+                      mileage_out: receipt.received_mileage,
+                      fuel_out: receipt.fuel_level,
+                    }),
+                }
+              : receipt.checklist_id && onOpenChecklist
+                ? {
+                    text: `Owner's Checklist #${receipt.checklist_id} is linked to this subhire intake.`,
+                    buttonLabel: `View Checklist #${receipt.checklist_id}`,
+                    onClick: () => onOpenChecklist(receipt.checklist_id!),
+                  }
+                : undefined;
           setSavedBanner({
             message: `Received ${vehicle.reg_number} (${vehicle.make_model}) from subhirer ${receipt.subhirer_name}.`,
             flags: [],
             tripId: null,
+            checklistPrompt: ownerChecklistPrompt,
           });
           void loadOngoing();
           void warmOfflineCaches(user.role, { force: true });
         }}
+        onQueued={(summaryLabel) => {
+          setRestoredChecklist(null);
+          setMode(null);
+          setQueuedEntries(getOfflineQueue());
+          setSavedBanner({
+            message: `Saved offline (Waiting to send): ${summaryLabel}. It will upload automatically when internet returns.`,
+            flags: [],
+            tripId: null,
+          });
+        }}
+      />
+    );
+  }
+
+  if (mode?.kind === 'SUBHIRE_RELEASE') {
+    return (
+      <SubhireReleaseForm
+        user={user}
+        initialReceiptId={mode.receiptId ?? null}
+        externalLinkedChecklist={restoredChecklist}
+        onConsumeExternalLinkedChecklist={() => setRestoredChecklist(null)}
+        onStartCreateChecklist={onStartCreateChecklist}
+        onCancel={() => {
+          setRestoredChecklist(null);
+          setMode(null);
+        }}
+        onSaved={(receipt, vehicle) => {
+          setRestoredChecklist(null);
+          setMode(null);
+          const releaseChecklistPrompt =
+            receipt.checklist_id && receipt.checklist_status !== 'completed' && onOpenChecklist
+              ? {
+                  text: `Owner's Checklist #${receipt.checklist_id} is still open — complete the release inspection & Owner signatures to close it.`,
+                  buttonLabel: `Complete Checklist #${receipt.checklist_id}`,
+                  onClick: () => onOpenChecklist(receipt.checklist_id!),
+                }
+              : !receipt.checklist_id && onStartCreateChecklist
+                ? {
+                    text: `No Owner's Checklist is linked yet for ${vehicle.reg_number}. Record the Owner's Checklist for this completed subhire.`,
+                    buttonLabel: "Create Owner's Checklist",
+                    onClick: () =>
+                      onStartCreateChecklist({
+                        subhire_id: receipt.id,
+                        vehicle_id: vehicle.id,
+                        vehicle_reg: vehicle.reg_number,
+                        vehicle_make_model: vehicle.make_model,
+                        vehicle_type: vehicle.vehicle_type,
+                        hirer_type: 'owner',
+                        hirer_name: receipt.subhirer_name,
+                        representative: receipt.representative,
+                        cell: receipt.phone,
+                        hire_date: toHarareYmd(receipt.received_at),
+                        mileage_out: receipt.received_mileage,
+                        fuel_out: receipt.fuel_level,
+                      }),
+                  }
+                : undefined;
+          setSavedBanner({
+            message: `Released ${vehicle.reg_number} (${vehicle.make_model}) back to ${receipt.subhirer_name} (${receipt.received_mileage.toLocaleString()} → ${(receipt.release_mileage ?? 0).toLocaleString()} km).`,
+            flags: [],
+            tripId: null,
+            checklistPrompt: releaseChecklistPrompt,
+          });
+          void loadOngoing();
+          void warmOfflineCaches(user.role, { force: true });
+        }}
+        onSavedAndOpenChecklist={
+          onSavedSubhireReleaseAndOpenChecklist
+            ? (receipt, vehicle, target) => {
+                setRestoredChecklist(null);
+                setMode(null);
+                void loadOngoing();
+                void warmOfflineCaches(user.role, { force: true });
+                onSavedSubhireReleaseAndOpenChecklist(receipt, vehicle, target);
+              }
+            : undefined
+        }
         onQueued={(summaryLabel) => {
           setRestoredChecklist(null);
           setMode(null);
@@ -421,10 +557,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
         onSaved={(trip, flags) => {
           setRestoredChecklist(null);
           setMode(null);
+          const hireOutPrompt =
+            trip.trip_type === 'HIRE' && !trip.checklist_id && onCreateChecklistForTrip
+              ? {
+                  text: `Complete the Renter's Checklist for ${trip.reg_number} (${trip.client_name}) so Section F 25-point checks and sign-offs are linked to Trip #${trip.id}.`,
+                  buttonLabel: "Complete Renter's Checklist",
+                  onClick: () => onCreateChecklistForTrip(trip),
+                }
+              : undefined;
           setSavedBanner({
             message: `Saved ${trip.trip_type === 'HIRE' ? 'Hire Out' : 'Errand Out'} for ${trip.reg_number} (${trip.driver_name}).`,
             flags,
             tripId: trip.id,
+            checklistPrompt: hireOutPrompt,
           });
           void loadOngoing();
           void warmOfflineCaches(user.role, { force: true });
@@ -452,10 +597,27 @@ export const HomeView: React.FC<HomeViewProps> = ({
         onCancel={() => setMode(null)}
         onSaved={(trip, flags) => {
           setMode(null);
+          const hireReturnPrompt =
+            trip.trip_type === 'HIRE'
+              ? trip.checklist_id && trip.checklist_status !== 'completed' && onOpenChecklist
+                ? {
+                    text: `Renter's Checklist #${trip.checklist_id} is still open — complete the return inspection & sign-offs to close it.`,
+                    buttonLabel: `Complete Return Checklist #${trip.checklist_id}`,
+                    onClick: () => onOpenChecklist(trip.checklist_id!),
+                  }
+                : !trip.checklist_id && onCreateChecklistForTrip
+                  ? {
+                      text: `No Renter's Checklist was linked to Trip #${trip.id}. Create or review the rental return checklist now.`,
+                      buttonLabel: 'Open Rental Checklist',
+                      onClick: () => onCreateChecklistForTrip(trip),
+                    }
+                  : undefined
+              : undefined;
           setSavedBanner({
             message: `Saved return for ${trip.reg_number} (+${trip.total_mileage?.toLocaleString() ?? 0} km, est. ${trip.est_fuel_litres ?? 0} L).`,
             flags,
             tripId: trip.id,
+            checklistPrompt: hireReturnPrompt,
           });
           void loadOngoing();
           void warmOfflineCaches(user.role, { force: true });
@@ -727,6 +889,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </button>
             </div>
           </div>
+          {savedBanner.checklistPrompt && (
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-cyan-300 bg-white/90 px-3.5 py-2.5 text-xs sm:text-sm text-blue-950">
+              <div className="flex items-center gap-2 min-w-0">
+                <ClipboardCheck className="h-4 w-4 shrink-0 text-cyan-700" aria-hidden="true" />
+                <span>{savedBanner.checklistPrompt.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={savedBanner.checklistPrompt.onClick}
+                className="cyan-glow-btn min-h-[38px] shrink-0 rounded-lg px-3.5 text-xs font-semibold whitespace-nowrap"
+              >
+                {savedBanner.checklistPrompt.buttonLabel}
+              </button>
+            </div>
+          )}
           {savedBanner.flags.length > 0 && (
             <div className="space-y-1 text-sm">
               {savedBanner.flags.map((f, i) => (

@@ -390,10 +390,20 @@ CREATE TABLE IF NOT EXISTS subhire_receipts (
   status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'RETURNED')),
   received_at TEXT NOT NULL,
   device_time TEXT,
+  release_mileage INTEGER CHECK (release_mileage IS NULL OR release_mileage >= 0),
+  release_fuel_level TEXT CHECK (
+    release_fuel_level IS NULL OR release_fuel_level IN ('Full', 'Full-', '3/4+', '3/4', '3/4-', '1/2+', '1/2', '1/2-', '1/4+', '1/4', '1/4-', 'Empty+', 'Empty')
+  ),
+  closing_checklist_by TEXT,
+  release_notes TEXT NOT NULL DEFAULT '',
+  released_at TEXT,
+  released_by INTEGER REFERENCES users(id),
+  release_device_time TEXT,
   created_by INTEGER NOT NULL REFERENCES users(id),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_subhires_vehicle ON subhire_receipts(vehicle_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_subhires_checklist ON subhire_receipts(checklist_id);
+CREATE INDEX IF NOT EXISTS idx_subhires_status ON subhire_receipts(status, created_at);
 
