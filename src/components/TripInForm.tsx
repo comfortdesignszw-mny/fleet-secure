@@ -5,12 +5,13 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardCheck,
   Clock,
   HelpCircle,
   Lock,
 } from 'lucide-react';
 import { api, ApiError, getCachedSettings } from '../lib/api';
-import { ONLINE_RECONNECTED_EVENT } from '../lib/offlineCache';
+import { CACHE_KEYS, ONLINE_RECONNECTED_EVENT, readCachedEntry } from '../lib/offlineCache';
 import {
   OFFLINE_SYNCED_EVENT,
   enqueueOfflineEntry,
@@ -19,8 +20,11 @@ import {
 import {
   DEFAULT_SETTINGS,
   FUEL_FRACTIONS,
+  evaluateChecklistVehicleMatch,
   formatHarareTime,
+  toHarareYmd,
   type AppSettings,
+  type ChecklistSummary,
   type FuelLevel,
   type TripFlag,
   type TripSummary,
@@ -29,12 +33,24 @@ import {
 } from '../shared/types';
 import { FuelGaugePicker } from './FuelGaugePicker';
 
+export interface TripReturnChecklistTarget {
+  checklistId: number;
+  mileageIn: number;
+  fuelIn: FuelLevel;
+  checklistBy: string;
+}
+
 interface TripInFormProps {
   tripType: TripType;
   user: UserPublic;
   initialTripId?: number | null;
   onCancel: () => void;
   onSaved: (trip: TripSummary, flags: TripFlag[]) => void;
+  onSavedAndOpenChecklist?: (
+    trip: TripSummary,
+    flags: TripFlag[],
+    target: TripReturnChecklistTarget
+  ) => void;
   onQueued?: (summaryLabel: string) => void;
 }
 
@@ -52,6 +68,7 @@ export const TripInForm: React.FC<TripInFormProps> = ({
   initialTripId,
   onCancel,
   onSaved,
+  onSavedAndOpenChecklist,
   onQueued,
 }) => {
   const draftKey = `fleet_secure_draft_in_${tripType}`;
@@ -68,6 +85,9 @@ export const TripInForm: React.FC<TripInFormProps> = ({
   const [fuelIn, setFuelIn] = useState<FuelLevel | ''>('');
   const [checklistBy, setChecklistBy] = useState(user.full_name);
   const [notes, setNotes] = useState('');
+  const [matchingOpenChecklists, setMatchingOpenChecklists] = useState<ChecklistSummary[]>([]);
+  const [loadingChecklists, setLoadingChecklists] = useState(false);
+  const [submittingChecklistReturn, setSubmittingChecklistReturn] = useState(false);
 
   const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -172,6 +192,62 @@ export const TripInForm: React.FC<TripInFormProps> = ({
     [openTrips, selectedTripId]
   );
 
+  useEffect(() => {
+    if (tripType !== 'HIRE' || !selectedTrip) {
+      setMatchingOpenChecklists([]);
+      return;
+    }
+    let active = true;
+    setLoadingChecklists(true);
+    api
+      .listChecklists({ status: 'out', hirer_type: 'renter', limit: 100 })
+      .then((res) => {
+        if (!active) return;
+        setMatchingOpenChecklists(res.items);
+      })
+      .catch(() => {
+        if (!active) return;
+        const cached = readCachedEntry<ChecklistSummary[]>(CACHE_KEYS.checklistsAll);
+        if (cached) {
+          setMatchingOpenChecklists(
+            cached.data.filter((c) => c.status === 'out' && c.hirer_type === 'renter')
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingChecklists(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [tripType, selectedTrip]);
+
+  const matchedOpenChecklist = useMemo(() => {
+    if (tripType !== 'HIRE' || !selectedTrip) return null;
+    if (selectedTrip.checklist_id) {
+      const direct = matchingOpenChecklists.find((c) => c.id === selectedTrip.checklist_id);
+      if (direct) return direct;
+    }
+    const byTripId = matchingOpenChecklists.find((c) => c.trip_id === selectedTrip.id);
+    if (byTripId) return byTripId;
+    const outDateYmd = toHarareYmd(selectedTrip.out_at);
+    const strictMatches = matchingOpenChecklists.filter(
+      (c) =>
+        evaluateChecklistVehicleMatch(c, {
+          expectedHirerType: 'renter',
+          partyName: selectedTrip.client_name ?? '',
+          regNumber: selectedTrip.reg_number,
+          vehicleType: selectedTrip.vehicle_type,
+          logDateYmd: outDateYmd,
+        }).matched
+    );
+    if (strictMatches.length > 0) return strictMatches[0];
+    const byVehicle = matchingOpenChecklists.filter(
+      (c) => c.vehicle_id === selectedTrip.vehicle_id
+    );
+    return byVehicle[0] ?? null;
+  }, [tripType, selectedTrip, matchingOpenChecklists]);
+
   // Live locked calculations
   const liveCalc = useMemo(() => {
     if (!selectedTrip) return null;
@@ -213,36 +289,142 @@ export const TripInForm: React.FC<TripInFormProps> = ({
     };
   }, [selectedTrip, mileageIn, fuelIn, settings]);
 
-  const validateAndConfirm = (e: React.FormEvent) => {
-    e.preventDefault();
+  const validateReturnInputs = (): boolean => {
     setError(null);
-
     if (!selectedTrip) {
       setError('Select the ongoing trip that is returning.');
-      return;
+      return false;
     }
     const mIn = Number(mileageIn);
     if (mileageIn === '' || !Number.isInteger(mIn) || mIn < 0) {
       setError('Enter the mileage when returning as a whole number.');
-      return;
+      return false;
     }
     if (mIn < selectedTrip.mileage_out) {
       setError(
         `Mileage when returning (${mIn.toLocaleString()} km) cannot be less than mileage when leaving (${selectedTrip.mileage_out.toLocaleString()} km).`
       );
-      return;
+      return false;
     }
     if (!fuelIn) {
       setError('Tap the fuel gauge level when returning.');
-      return;
+      return false;
     }
     if (!checklistBy.trim()) {
       setError('Enter who completed the closing checklist.');
+      return false;
+    }
+    return true;
+  };
+
+  const validateAndConfirm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!validateReturnInputs()) return;
+    setConfirming(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSaveAndOpenReturnChecklist = async () => {
+    if (!validateReturnInputs() || !selectedTrip || !fuelIn) return;
+    setSubmittingChecklistReturn(true);
+    setError(null);
+
+    const deviceTime = new Date().toISOString();
+    const bodyPayload = {
+      mileage_in: Number(mileageIn),
+      fuel_in: fuelIn,
+      closing_checklist_by: checklistBy.trim(),
+      notes: notes.trim(),
+      device_time: deviceTime,
+    };
+    const summaryLabel = `${tripType === 'HIRE' ? 'Hire Return' : 'Errand Return'} · ${selectedTrip.reg_number} (Trip #${selectedTrip.id})`;
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      enqueueOfflineEntry({
+        kind: 'IN',
+        summaryLabel,
+        createdAtDevice: deviceTime,
+        payload: { trip_id: selectedTrip.id, ...bodyPayload },
+      });
+      try {
+        localStorage.removeItem(draftKey);
+      } catch {
+        // Ignore
+      }
+      setSubmittingChecklistReturn(false);
+      onQueued?.(summaryLabel);
       return;
     }
 
-    setConfirming(true);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    try {
+      // 1. Save the return trip of the hired vehicle FIRST
+      const res = await api.createTripIn(selectedTrip.id, bodyPayload);
+      try {
+        localStorage.removeItem(draftKey);
+      } catch {
+        // Ignore
+      }
+
+      // 2. Resolve the matching checklist to close
+      let targetChecklistId =
+        matchedOpenChecklist?.id ?? res.trip.checklist_id ?? selectedTrip.checklist_id ?? null;
+
+      if (!targetChecklistId) {
+        try {
+          const listRes = await api.listChecklists({
+            status: 'out',
+            hirer_type: 'renter',
+            limit: 100,
+          });
+          const byTrip = listRes.items.find((c) => c.trip_id === selectedTrip.id);
+          const outDateYmd = toHarareYmd(selectedTrip.out_at);
+          const byStrict = listRes.items.find(
+            (c) =>
+              evaluateChecklistVehicleMatch(c, {
+                expectedHirerType: 'renter',
+                partyName: selectedTrip.client_name ?? '',
+                regNumber: selectedTrip.reg_number,
+                vehicleType: selectedTrip.vehicle_type,
+                logDateYmd: outDateYmd,
+              }).matched
+          );
+          const byVehicle = listRes.items.find((c) => c.vehicle_id === selectedTrip.vehicle_id);
+          targetChecklistId = byTrip?.id ?? byStrict?.id ?? byVehicle?.id ?? null;
+        } catch {
+          // Keep null if lookup fails after saving return trip
+        }
+      }
+
+      if (targetChecklistId && onSavedAndOpenChecklist) {
+        onSavedAndOpenChecklist(res.trip, res.flags, {
+          checklistId: targetChecklistId,
+          mileageIn: Number(mileageIn),
+          fuelIn,
+          checklistBy: checklistBy.trim(),
+        });
+      } else {
+        onSaved(res.trip, res.flags);
+      }
+    } catch (err) {
+      if (isLikelyNetworkError(err)) {
+        enqueueOfflineEntry({
+          kind: 'IN',
+          summaryLabel,
+          createdAtDevice: deviceTime,
+          payload: { trip_id: selectedTrip.id, ...bodyPayload },
+        });
+        try {
+          localStorage.removeItem(draftKey);
+        } catch {
+          // Ignore
+        }
+        onQueued?.(summaryLabel);
+      } else {
+        setError(err instanceof ApiError ? err.message : 'Could not save return record.');
+      }
+    } finally {
+      setSubmittingChecklistReturn(false);
+    }
   };
 
   const handleFinalSave = async () => {
@@ -591,18 +773,44 @@ export const TripInForm: React.FC<TripInFormProps> = ({
                 </div>
 
                 {/* Closing checklist by */}
-                <div>
+                <div className="space-y-2">
                   <label htmlFor="in-checklist" className="block text-sm font-semibold text-blue-950">
                     Closing checklist done by
                   </label>
-                  <input
-                    id="in-checklist"
-                    type="text"
-                    required
-                    value={checklistBy}
-                    onChange={(e) => setChecklistBy(e.target.value)}
-                    className="cyan-glow-input mt-1.5 block w-full min-h-[48px] rounded-xl border border-blue-200 px-3.5 text-base text-blue-950"
-                  />
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <input
+                      id="in-checklist"
+                      type="text"
+                      required
+                      value={checklistBy}
+                      onChange={(e) => setChecklistBy(e.target.value)}
+                      className="cyan-glow-input block w-full flex-1 min-h-[48px] rounded-xl border border-blue-200 px-3.5 text-base text-blue-950"
+                    />
+                    {tripType === 'HIRE' && onSavedAndOpenChecklist && (
+                      <button
+                        type="button"
+                        disabled={submittingChecklistReturn || submitting}
+                        onClick={handleSaveAndOpenReturnChecklist}
+                        className="cyan-glow-outline inline-flex min-h-[48px] shrink-0 items-center justify-center gap-2 rounded-xl border border-cyan-300 bg-cyan-50 px-4 text-sm font-semibold text-blue-950 hover:bg-cyan-100 disabled:opacity-60"
+                      >
+                        <ClipboardCheck className="h-4 w-4 text-cyan-700" aria-hidden="true" />
+                        <span>
+                          {submittingChecklistReturn ? 'Saving Return...' : 'Return Checklist'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                  {tripType === 'HIRE' && onSavedAndOpenChecklist && (
+                    <p className="text-xs text-slate-600">
+                      {loadingChecklists
+                        ? 'Checking matching open checklists...'
+                        : matchedOpenChecklist
+                          ? `Clicking Return Checklist saves this return trip first, then opens matching Checklist #${matchedOpenChecklist.id} (${matchedOpenChecklist.hirer_name}) to close it.`
+                          : selectedTrip.checklist_id && selectedTrip.checklist_status === 'completed'
+                            ? `Linked Checklist #${selectedTrip.checklist_id} is already closed. Clicking Return Checklist will save this return trip and open it.`
+                            : `Clicking Return Checklist saves this return trip first. No open matching renter checklist was found yet for ${selectedTrip.reg_number}.`}
+                    </p>
+                  )}
                 </div>
 
                 {/* Notes */}

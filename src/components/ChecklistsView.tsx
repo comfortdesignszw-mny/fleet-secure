@@ -83,6 +83,15 @@ export interface ChecklistPrefill {
   returnTarget?: { kind: 'HIRE' | 'SUBHIRE' };
 }
 
+export interface ChecklistReturnPrefill {
+  checklistId: number;
+  mileageIn?: number;
+  fuelIn?: FuelLevel;
+  checklistBy?: string;
+  tripId?: number;
+  tripReg?: string;
+}
+
 interface ChecklistsViewProps {
   currentUser: UserPublic;
   companyName: string;
@@ -90,6 +99,8 @@ interface ChecklistsViewProps {
   onConsumePrefill?: () => void;
   initialChecklistId?: number | null;
   onConsumeChecklistId?: () => void;
+  initialReturnTarget?: ChecklistReturnPrefill | null;
+  onConsumeReturnTarget?: () => void;
   onOpenVehicle?: (vehicleId: number) => void;
   onOpenTrip?: (tripId: number) => void;
   onChecklistCreatedAndReturn?: (
@@ -250,6 +261,8 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
   onConsumePrefill,
   initialChecklistId = null,
   onConsumeChecklistId,
+  initialReturnTarget = null,
+  onConsumeReturnTarget,
   onOpenVehicle,
   onOpenTrip,
   onChecklistCreatedAndReturn,
@@ -609,7 +622,7 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
           id: prefill.vehicle_id,
           reg_number: prefill.vehicle_reg || `Vehicle #${prefill.vehicle_id}`,
           vehicle_type: prefill.vehicle_type || VEHICLE_TYPES[0],
-          vehicle_class: 'Economy',
+          vehicle_class: 'ECONOMY',
           make_model: prefill.vehicle_make_model || 'Trip Vehicle',
           colour: null,
           fuel_type: 'diesel',
@@ -703,52 +716,105 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
     }
   }, []);
 
+  const beginReturnFlow = useCallback(
+    (
+      chk: ChecklistDetail,
+      prefill?: { mileageIn?: number; fuelIn?: FuelLevel; checklistBy?: string }
+    ) => {
+      setReturnMode(true);
+      const prefilledMileage =
+        prefill?.mileageIn !== undefined && prefill.mileageIn >= chk.mileage_out
+          ? prefill.mileageIn
+          : chk.mileage_out;
+      setRetMileageIn(String(prefilledMileage));
+      setRetFuelIn(prefill?.fuelIn ?? chk.fuel_out ?? 'Full');
+      setRetNextService(
+        chk.next_service_mileage !== null && chk.next_service_mileage !== undefined
+          ? String(chk.next_service_mileage)
+          : ''
+      );
+      setRetColour(chk.colour ?? '');
+      setRetNotes(chk.notes ?? '');
+      setRetSketch({ ...chk.sketch });
+      setRetItems(
+        chk.items.map((it) => ({
+          localKey: `item_${it.id}`,
+          id: it.id,
+          template_id: it.template_id,
+          custom_label: it.custom_label,
+          input_type: it.input_type,
+          options: it.options,
+          sort_order: it.sort_order,
+          value_out: it.value_out,
+          value_in: it.value_in ?? JSON.parse(JSON.stringify(it.value_out)),
+          note: it.note ?? '',
+          photo_data_url: it.photo_data_url ?? null,
+        }))
+      );
+      setRetInRenter({
+        name: chk.signatures.outRenter?.name || chk.hirer_name,
+        id_number: chk.signatures.outRenter?.id_number || '',
+        signature_data_url: '',
+      });
+      setRetInCompany({
+        name: prefill?.checklistBy?.trim() || currentUser.full_name,
+        id_number: '',
+        signature_data_url: '',
+      });
+      setShowAddRow(false);
+      setError(null);
+    },
+    [currentUser.full_name]
+  );
+
   useEffect(() => {
-    if (!initialChecklistId || initialPrefill) return;
+    if (!initialChecklistId || initialPrefill || initialReturnTarget) return;
     void openDetail(initialChecklistId);
     onConsumeChecklistId?.();
-  }, [initialChecklistId, initialPrefill, openDetail, onConsumeChecklistId]);
+  }, [initialChecklistId, initialPrefill, initialReturnTarget, openDetail, onConsumeChecklistId]);
 
-  const beginReturnFlow = (chk: ChecklistDetail) => {
-    setReturnMode(true);
-    setRetMileageIn(String(chk.mileage_out));
-    setRetFuelIn(chk.fuel_out ?? 'Full');
-    setRetNextService(
-      chk.next_service_mileage !== null && chk.next_service_mileage !== undefined
-        ? String(chk.next_service_mileage)
-        : ''
-    );
-    setRetColour(chk.colour ?? '');
-    setRetNotes(chk.notes ?? '');
-    setRetSketch({ ...chk.sketch });
-    setRetItems(
-      chk.items.map((it) => ({
-        localKey: `item_${it.id}`,
-        id: it.id,
-        template_id: it.template_id,
-        custom_label: it.custom_label,
-        input_type: it.input_type,
-        options: it.options,
-        sort_order: it.sort_order,
-        value_out: it.value_out,
-        value_in: it.value_in ?? JSON.parse(JSON.stringify(it.value_out)),
-        note: it.note ?? '',
-        photo_data_url: it.photo_data_url ?? null,
-      }))
-    );
-    setRetInRenter({
-      name: chk.signatures.outRenter?.name || chk.hirer_name,
-      id_number: chk.signatures.outRenter?.id_number || '',
-      signature_data_url: '',
-    });
-    setRetInCompany({
-      name: currentUser.full_name,
-      id_number: '',
-      signature_data_url: '',
-    });
-    setShowAddRow(false);
+  useEffect(() => {
+    if (!initialReturnTarget) return;
+    const target = initialReturnTarget;
+    onConsumeReturnTarget?.();
+    setScreen('detail');
+    setReturnMode(false);
+    setDetailLoading(true);
     setError(null);
-  };
+    setNotice(null);
+    api
+      .getChecklist(target.checklistId)
+      .then((res) => {
+        const chk = res.checklist;
+        setDetail(chk);
+        if (chk.status === 'out') {
+          beginReturnFlow(chk, {
+            mileageIn: target.mileageIn,
+            fuelIn: target.fuelIn,
+            checklistBy: target.checklistBy,
+          });
+          setNotice(
+            `Return trip for ${target.tripReg || chk.reg_number} saved! Complete the return inspection below to close matching Checklist #${chk.id}.`
+          );
+        } else {
+          setReturnMode(false);
+          setNotice(
+            `Return trip for ${target.tripReg || chk.reg_number} saved. Matching Checklist #${chk.id} is already closed.`
+          );
+        }
+      })
+      .catch((err) => {
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : 'Return trip saved, but could not open the matching checklist.'
+        );
+        setScreen('list');
+      })
+      .finally(() => {
+        setDetailLoading(false);
+      });
+  }, [initialReturnTarget, onConsumeReturnTarget, beginReturnFlow]);
 
   const selectedVehicle = useMemo(
     () => (cVehicleMode === 'existing' ? vehicles.find((v) => v.id === cVehicleId) ?? null : null),

@@ -57,12 +57,17 @@ import {
   ROLE_LABELS,
   type AppSettings,
   type ChecklistSummary,
+  type TripFlag,
   type TripSummary,
   type UserPublic,
 } from './shared/types';
 import { AppFooter } from './components/AppFooter';
 import { AuditLogView } from './components/AuditLogView';
-import { ChecklistsView, type ChecklistPrefill } from './components/ChecklistsView';
+import {
+  ChecklistsView,
+  type ChecklistPrefill,
+  type ChecklistReturnPrefill,
+} from './components/ChecklistsView';
 import { DriversView } from './components/DriversView';
 import { FleetMaintenanceView } from './components/FleetMaintenanceView';
 import { HelpView } from './components/HelpView';
@@ -74,6 +79,7 @@ import { OnboardingWalkthroughModal } from './components/OnboardingWalkthroughMo
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReportsView } from './components/ReportsView';
 import { SettingsView, type SettingsTab } from './components/SettingsView';
+import type { TripReturnChecklistTarget } from './components/TripInForm';
 import { TripsView } from './components/TripsView';
 import { VehiclesView } from './components/VehiclesView';
 
@@ -94,6 +100,8 @@ export default function App() {
   } | null>(null);
   const [pendingChecklistPrefill, setPendingChecklistPrefill] =
     useState<ChecklistPrefill | null>(null);
+  const [pendingChecklistReturn, setPendingChecklistReturn] =
+    useState<ChecklistReturnPrefill | null>(null);
   const [pendingYardRestore, setPendingYardRestore] =
     useState<PendingYardRestore | null>(null);
   const [pendingNotificationLink, setPendingNotificationLink] = useState<{
@@ -572,7 +580,30 @@ export default function App() {
 
   const handleStartChecklistFromYardForm = (prefill: ChecklistPrefill) => {
     setSelectedChecklistId(null);
+    setPendingChecklistReturn(null);
     setPendingChecklistPrefill(prefill);
+    setSection('checklists');
+    setMobileMenuOpen(false);
+  };
+
+  const handleReturnSavedAndOpenChecklist = (
+    trip: TripSummary,
+    _flags: TripFlag[],
+    target: TripReturnChecklistTarget
+  ) => {
+    setPendingChecklistPrefill(null);
+    setSelectedChecklistId(null);
+    setSelectedTripId(null);
+    setSelectedVehicleId(null);
+    setSelectedNotificationId(null);
+    setPendingChecklistReturn({
+      checklistId: target.checklistId,
+      mileageIn: target.mileageIn,
+      fuelIn: target.fuelIn,
+      checklistBy: target.checklistBy,
+      tripId: trip.id,
+      tripReg: trip.reg_number,
+    });
     setSection('checklists');
     setMobileMenuOpen(false);
   };
@@ -915,6 +946,7 @@ export default function App() {
               onCreateChecklistForTrip={handleCreateChecklistFromTrip}
               onStartCreateChecklist={handleStartChecklistFromYardForm}
               onOpenChecklist={openChecklistFromRecord}
+              onSavedReturnAndOpenChecklist={handleReturnSavedAndOpenChecklist}
             />
           )}
           {(section === 'settings' || section === 'change-pin') && (
@@ -1013,6 +1045,8 @@ export default function App() {
               onConsumePrefill={() => setPendingChecklistPrefill(null)}
               initialChecklistId={selectedChecklistId}
               onConsumeChecklistId={() => setSelectedChecklistId(null)}
+              initialReturnTarget={pendingChecklistReturn}
+              onConsumeReturnTarget={() => setPendingChecklistReturn(null)}
               onOpenVehicle={openVehicleFromDashboard}
               onOpenTrip={(tid) => navigateTo('trips', tid)}
               onChecklistCreatedAndReturn={handleChecklistCreatedAndReturn}

@@ -50,7 +50,7 @@ import {
 import type { ChecklistPrefill } from './ChecklistsView';
 import { DashboardView } from './DashboardView';
 import { SubhireReceiveForm } from './SubhireReceiveForm';
-import { TripInForm } from './TripInForm';
+import { TripInForm, type TripReturnChecklistTarget } from './TripInForm';
 import { TripOutForm } from './TripOutForm';
 
 export type NavSection =
@@ -85,6 +85,11 @@ interface HomeViewProps {
   onCreateChecklistForTrip?: (trip: TripSummary) => void;
   onStartCreateChecklist?: (prefill: ChecklistPrefill) => void;
   onOpenChecklist?: (checklistId: number) => void;
+  onSavedReturnAndOpenChecklist?: (
+    trip: TripSummary,
+    flags: TripFlag[],
+    target: TripReturnChecklistTarget
+  ) => void;
 }
 
 type ActiveYardMode =
@@ -126,6 +131,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onCreateChecklistForTrip,
   onStartCreateChecklist,
   onOpenChecklist,
+  onSavedReturnAndOpenChecklist,
 }) => {
   const [mode, setMode] = useState<ActiveYardMode>(null);
   const [restoredChecklist, setRestoredChecklist] = useState<ChecklistSummary | null>(null);
@@ -454,6 +460,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
           void loadOngoing();
           void warmOfflineCaches(user.role, { force: true });
         }}
+        onSavedAndOpenChecklist={
+          onSavedReturnAndOpenChecklist
+            ? (trip, flags, target) => {
+                setMode(null);
+                void loadOngoing();
+                void warmOfflineCaches(user.role, { force: true });
+                onSavedReturnAndOpenChecklist(trip, flags, target);
+              }
+            : undefined
+        }
         onQueued={(summaryLabel) => {
           setMode(null);
           setQueuedEntries(getOfflineQueue());

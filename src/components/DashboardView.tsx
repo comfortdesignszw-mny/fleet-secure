@@ -216,8 +216,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       ) : (
         data && (
           <>
-            {/* 10 Summary Cards (on top right after header) */}
-            <section aria-label="Fleet summary cards" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            {/* 8 Summary Cards (on top right after header) */}
+            <section aria-label="Fleet summary cards" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="cyan-glow-card rounded-2xl border border-blue-200/80 bg-white p-4">
                 <div className="text-xs font-medium text-slate-500">Out on Hire</div>
                 <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-blue-950">
@@ -257,20 +257,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <div className="text-xs font-medium text-slate-500">Trips Today</div>
                 <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-blue-700">
                   {data.cards.trips_today}
-                </div>
-              </div>
-
-              <div className="cyan-glow-card rounded-2xl border border-blue-200/80 bg-white p-4">
-                <div className="text-xs font-medium text-slate-500">Mileage This Month</div>
-                <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-blue-950">
-                  {data.cards.mileage_this_month.toLocaleString()} <span className="text-sm font-normal text-slate-500">km</span>
-                </div>
-              </div>
-
-              <div className="cyan-glow-card rounded-2xl border border-blue-200/80 bg-white p-4">
-                <div className="text-xs font-medium text-slate-500">Est. Fuel This Month</div>
-                <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-cyan-700">
-                  {data.cards.est_fuel_this_month.toLocaleString()} <span className="text-sm font-normal text-slate-500">L</span>
                 </div>
               </div>
 
