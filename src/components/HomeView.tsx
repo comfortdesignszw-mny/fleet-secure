@@ -1240,7 +1240,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </button>
             )}
 
-            {user.role === 'ADMIN' && (
+            {(user.role === 'ADMIN' || user.role === 'SUPERVISOR' || user.role === 'FLEET_MANAGER') && (
               <button
                 type="button"
                 onClick={() => onNavigate('settings')}
@@ -1251,10 +1251,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </div>
                 <div>
                   <div className="text-base font-semibold text-blue-950 group-hover:text-blue-700">
-                    Settings &amp; Staff Accounts
+                    {user.role === 'ADMIN' ? 'Settings & Staff Accounts' : 'Staff Accounts & Roles'}
                   </div>
                   <div className="text-sm text-slate-600">
-                    Manage users, roles, fuel rules, and company profile
+                    {user.role === 'ADMIN'
+                      ? 'Manage users, roles, fuel rules, and company profile'
+                      : 'Manage staff accounts, roles, and personal sign-in PIN'}
                   </div>
                 </div>
               </button>

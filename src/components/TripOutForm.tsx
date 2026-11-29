@@ -109,6 +109,16 @@ function addDaysHarare(days: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+function readInitialOutDraft(draftKey: string): Partial<OutDraft> {
+  try {
+    const raw = localStorage.getItem(draftKey);
+    if (!raw) return {};
+    return JSON.parse(raw) as Partial<OutDraft>;
+  } catch {
+    return {};
+  }
+}
+
 const ROADWORTHY_CONDITIONS = VEHICLE_CONDITIONS.filter(
   (c) => c !== 'Accident' && c !== 'Grounded'
 );
@@ -124,6 +134,7 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
   onQueued,
 }) => {
   const draftKey = `fleet_secure_draft_out_${tripType}`;
+  const [initialDraft] = useState<Partial<OutDraft>>(() => readInitialOutDraft(draftKey));
 
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>([]);
@@ -133,12 +144,16 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
   const [vehicleSearch, setVehicleSearch] = useState('');
   const [driverSearch, setDriverSearch] = useState('');
 
-  const [vehicleId, setVehicleId] = useState('');
-  const [driverId, setDriverId] = useState('');
+  const [vehicleId, setVehicleId] = useState(() => initialDraft.vehicleId || '');
+  const [driverId, setDriverId] = useState(() => initialDraft.driverId || '');
 
   // Pending inline new driver / vehicle applied to this trip
-  const [pendingDriver, setPendingDriver] = useState<NewDriverInput | null>(null);
-  const [pendingVehicle, setPendingVehicle] = useState<NewVehicleInput | null>(null);
+  const [pendingDriver, setPendingDriver] = useState<NewDriverInput | null>(
+    () => initialDraft.pendingDriver ?? null
+  );
+  const [pendingVehicle, setPendingVehicle] = useState<NewVehicleInput | null>(
+    () => initialDraft.pendingVehicle ?? null
+  );
 
   // Inline creation sub-forms
   const [showNewDriverForm, setShowNewDriverForm] = useState(false);
@@ -167,51 +182,33 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
   const [newVehicleSaveToDir, setNewVehicleSaveToDir] = useState(true);
   const [newVehicleErr, setNewVehicleErr] = useState<string | null>(null);
 
-  const [clientName, setClientName] = useState('');
-  const [destination, setDestination] = useState('');
-  const [reason, setReason] = useState('');
-  const [mileageOut, setMileageOut] = useState('');
-  const [fuelOut, setFuelOut] = useState<FuelLevel | ''>('');
-  const [daysHired, setDaysHired] = useState('');
-  const [expectedReturnDate, setExpectedReturnDate] = useState('');
-  const [checklistBy, setChecklistBy] = useState(user.full_name);
-  const [linkedChecklist, setLinkedChecklist] = useState<LinkedChecklistBadge | null>(null);
+  const [clientName, setClientName] = useState(() => initialDraft.clientName || '');
+  const [destination, setDestination] = useState(() => initialDraft.destination || '');
+  const [reason, setReason] = useState(() => initialDraft.reason || '');
+  const [mileageOut, setMileageOut] = useState(() => initialDraft.mileageOut || '');
+  const [fuelOut, setFuelOut] = useState<FuelLevel | ''>(() => initialDraft.fuelOut || '');
+  const [daysHired, setDaysHired] = useState(() => initialDraft.daysHired || '');
+  const [expectedReturnDate, setExpectedReturnDate] = useState(
+    () => initialDraft.expectedReturnDate || ''
+  );
+  const [checklistBy, setChecklistBy] = useState(() =>
+    initialDraft.checklistBy !== undefined ? initialDraft.checklistBy : user.full_name
+  );
+  const [linkedChecklist, setLinkedChecklist] = useState<LinkedChecklistBadge | null>(
+    () => initialDraft.linkedChecklist ?? null
+  );
+  const [linkedNotice, setLinkedNotice] = useState<string | null>(null);
   const [showLinkChecklistModal, setShowLinkChecklistModal] = useState(false);
-  const [notes, setNotes] = useState('');
+  const [notes, setNotes] = useState(() => initialDraft.notes || '');
 
   const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Restore local draft on mount
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(draftKey);
-      if (raw) {
-        const d = JSON.parse(raw) as Partial<OutDraft>;
-        if (d.vehicleId) setVehicleId(d.vehicleId);
-        if (d.driverId) setDriverId(d.driverId);
-        if (d.pendingVehicle) setPendingVehicle(d.pendingVehicle);
-        if (d.pendingDriver) setPendingDriver(d.pendingDriver);
-        if (d.clientName) setClientName(d.clientName);
-        if (d.destination) setDestination(d.destination);
-        if (d.reason) setReason(d.reason);
-        if (d.mileageOut) setMileageOut(d.mileageOut);
-        if (d.fuelOut) setFuelOut(d.fuelOut);
-        if (d.daysHired) setDaysHired(d.daysHired);
-        if (d.expectedReturnDate) setExpectedReturnDate(d.expectedReturnDate);
-        if (d.checklistBy !== undefined) setChecklistBy(d.checklistBy);
-        if (d.linkedChecklist) setLinkedChecklist(d.linkedChecklist);
-        if (d.notes) setNotes(d.notes);
-      }
-    } catch {
-      // Ignore draft parse error
-    }
-  }, [draftKey]);
-
   // Accept linked checklist returned from ChecklistsView creation flow
   useEffect(() => {
     if (!externalLinkedChecklist || tripType !== 'HIRE') return;
+    let active = true;
     if (externalLinkedChecklist.hirer_type === 'renter') {
       setLinkedChecklist({
         id: externalLinkedChecklist.id,
@@ -229,20 +226,58 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
       }
       if (externalLinkedChecklist.created_by_name && !checklistBy.trim()) {
         setChecklistBy(externalLinkedChecklist.created_by_name);
+      } else if (!checklistBy.trim()) {
+        setChecklistBy(user.full_name);
       }
-      if (!vehicleId && !pendingVehicle && externalLinkedChecklist.vehicle_id > 0) {
+      if (!mileageOut.trim() && Number.isFinite(externalLinkedChecklist.mileage_out)) {
+        setMileageOut(String(externalLinkedChecklist.mileage_out));
+      }
+      if (!fuelOut && externalLinkedChecklist.fuel_out) {
+        setFuelOut(externalLinkedChecklist.fuel_out);
+      }
+      if (!daysHired.trim() && externalLinkedChecklist.days && externalLinkedChecklist.days >= 1) {
+        setDaysHired(String(externalLinkedChecklist.days));
+      }
+      if (!expectedReturnDate.trim() && externalLinkedChecklist.return_date) {
+        setExpectedReturnDate(externalLinkedChecklist.return_date);
+      }
+      if (externalLinkedChecklist.vehicle_id > 0) {
+        // ChecklistsView already saved any newly created vehicle; clear pendingVehicle so POST /trips/out won't 409 on duplicate reg
         setPendingVehicle(null);
         setVehicleId(String(externalLinkedChecklist.vehicle_id));
+        if (!vehicles.some((v) => v.id === externalLinkedChecklist.vehicle_id)) {
+          api
+            .getVehicle(externalLinkedChecklist.vehicle_id)
+            .then((res) => {
+              if (!active) return;
+              setVehicles((prev) =>
+                prev.some((v) => v.id === res.vehicle.id) ? prev : [res.vehicle, ...prev]
+              );
+            })
+            .catch(() => {
+              // Ignore transient fetch failure; vehicle list reload will also include it
+            });
+        }
       }
+      setLinkedNotice(
+        `Renter's Checklist #${externalLinkedChecklist.id} saved and linked (${externalLinkedChecklist.reg_number}). Review details below and click Review & Save to book the trip.`
+      );
     }
     onConsumeExternalLinkedChecklist?.();
+    return () => {
+      active = false;
+    };
   }, [
     externalLinkedChecklist,
     tripType,
     clientName,
     checklistBy,
-    vehicleId,
-    pendingVehicle,
+    mileageOut,
+    fuelOut,
+    daysHired,
+    expectedReturnDate,
+    vehicles,
+    user.full_name,
     onConsumeExternalLinkedChecklist,
   ]);
 
@@ -1119,6 +1154,16 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
             <span>Date &amp; time: Locked and recorded automatically by server on save</span>
           </div>
         </div>
+
+        {linkedNotice && (
+          <div
+            role="status"
+            className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-medium text-emerald-900"
+          >
+            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" aria-hidden="true" />
+            <span className="flex-1">{linkedNotice}</span>
+          </div>
+        )}
 
         {error && (
           <div

@@ -10,6 +10,7 @@ import {
   Edit3,
   Plus,
   Search,
+  Trash2,
   Wrench,
   X,
   XCircle,
@@ -183,6 +184,8 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
   const [formActive, setFormActive] = useState(true);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [confirmDeleteVehicle, setConfirmDeleteVehicle] = useState<Vehicle | null>(null);
+  const [deletingVehicle, setDeletingVehicle] = useState(false);
 
   const applyOfflineVehicleFilters = useCallback(
     (rawList: Vehicle[]): { paged: Vehicle[]; total: number } => {
@@ -515,6 +518,72 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
     }
   };
 
+  const handleDeleteVehicle = async () => {
+    if (!confirmDeleteVehicle) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setError('Connect to the internet before deleting a vehicle from the directory.');
+      setConfirmDeleteVehicle(null);
+      return;
+    }
+    setDeletingVehicle(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const target = confirmDeleteVehicle;
+      await api.deleteVehicle(target.id);
+      setConfirmDeleteVehicle(null);
+      if (selectedId === target.id) {
+        setSelectedId(null);
+        setDetailVehicle(null);
+      }
+      setNotice(`Permanently deleted vehicle ${target.reg_number} (${target.make_model}).`);
+      await fetchVehicles();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not delete vehicle.');
+      setConfirmDeleteVehicle(null);
+    } finally {
+      setDeletingVehicle(false);
+    }
+  };
+
+  const deleteConfirmModal = confirmDeleteVehicle ? (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-blue-950/50 backdrop-blur-xs p-4">
+      <div className="w-full max-w-md rounded-2xl border border-red-200 bg-white p-6 shadow-xl space-y-4">
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-100 text-red-700">
+            <Trash2 className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div>
+            <h2 className="font-display text-lg font-bold text-blue-950">
+              Delete Vehicle {confirmDeleteVehicle.reg_number}?
+            </h2>
+            <p className="mt-1 text-sm text-slate-600">
+              This permanently removes <strong>{confirmDeleteVehicle.reg_number}</strong> ({confirmDeleteVehicle.make_model}) and its closed records from the Vehicle Directory. Vehicles currently out on an open trip or active subhire cannot be deleted.
+            </p>
+          </div>
+        </div>
+        <div className="flex gap-3 pt-1">
+          <button
+            type="button"
+            disabled={deletingVehicle}
+            onClick={() => void handleDeleteVehicle()}
+            className="flex-1 min-h-[44px] rounded-xl bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+          >
+            {deletingVehicle ? 'Deleting...' : 'Yes, Delete Vehicle'}
+          </button>
+          <button
+            type="button"
+            disabled={deletingVehicle}
+            onClick={() => setConfirmDeleteVehicle(null)}
+            className="cyan-glow-outline min-h-[44px] rounded-xl border border-blue-200 bg-white px-4 text-sm font-semibold text-blue-900"
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   const totalPages = Math.max(1, Math.ceil(total / limit));
 
   if (selectedId !== null) {
@@ -545,14 +614,26 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
               </button>
             )}
             {canManage && detailVehicle && (
-              <button
-                type="button"
-                onClick={() => openEditModal(detailVehicle)}
-                className="cyan-glow-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-sm font-semibold"
-              >
-                <Edit3 className="h-4 w-4" aria-hidden="true" />
-                <span>Edit Vehicle</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => openEditModal(detailVehicle)}
+                  className="cyan-glow-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-sm font-semibold"
+                >
+                  <Edit3 className="h-4 w-4" aria-hidden="true" />
+                  <span>Edit Vehicle</span>
+                </button>
+                {detailVehicle.id > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteVehicle(detailVehicle)}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 text-sm font-semibold text-red-700 hover:bg-red-100"
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    <span>Delete</span>
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -812,6 +893,7 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
             </div>
           </>
         )}
+        {deleteConfirmModal}
       </div>
     );
   }
@@ -1026,14 +1108,27 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
                           className="py-2 px-4 text-right"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(v)}
-                            className="cyan-glow-outline inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 text-xs font-semibold text-blue-900"
-                          >
-                            <Wrench className="h-3.5 w-3.5 text-cyan-600" aria-hidden="true" />
-                            <span>Manage</span>
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(v)}
+                              className="cyan-glow-outline inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 text-xs font-semibold text-blue-900"
+                            >
+                              <Wrench className="h-3.5 w-3.5 text-cyan-600" aria-hidden="true" />
+                              <span>Manage</span>
+                            </button>
+                            {v.id > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteVehicle(v)}
+                                aria-label={`Delete vehicle ${v.reg_number}`}
+                                className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 text-xs font-semibold text-red-700 hover:bg-red-100"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Delete</span>
+                              </button>
+                            )}
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -1078,16 +1173,32 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
                   <div className="flex items-center justify-between pt-1">
                     <ConditionText condition={v.condition} />
                     {canManage && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openEditModal(v);
-                        }}
-                        className="cyan-glow-outline min-h-[44px] rounded-lg border border-blue-200 bg-white px-3.5 text-sm font-semibold text-blue-900"
-                      >
-                        Manage
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEditModal(v);
+                          }}
+                          className="cyan-glow-outline min-h-[44px] rounded-lg border border-blue-200 bg-white px-3.5 text-sm font-semibold text-blue-900"
+                        >
+                          Manage
+                        </button>
+                        {v.id > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteVehicle(v);
+                            }}
+                            aria-label={`Delete vehicle ${v.reg_number}`}
+                            className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 text-sm font-semibold text-red-700 hover:bg-red-100"
+                          >
+                            <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -1343,6 +1454,7 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
           </div>
         </div>
       )}
+      {deleteConfirmModal}
     </div>
   );
 };

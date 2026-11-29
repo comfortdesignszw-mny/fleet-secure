@@ -515,7 +515,15 @@ export default function App() {
       return;
     }
     if (next === 'settings') {
-      setSettingsTab(user.must_change_pin || !isAdmin ? 'pin' : 'general');
+      const canManageStaff =
+        isAdmin || user.role === 'SUPERVISOR' || user.role === 'FLEET_MANAGER';
+      setSettingsTab(
+        user.must_change_pin || !canManageStaff
+          ? 'pin'
+          : isAdmin
+            ? 'general'
+            : 'users'
+      );
     }
     setSection(next);
   };

@@ -323,6 +323,11 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  deleteUser: (id: number) =>
+    request<{ ok: boolean; deleted_id: number; username: string }>(`/users/${id}`, {
+      method: 'DELETE',
+    }),
+
   listAuditLog: (
     params: { q?: string; action?: string; entity?: string; page?: number; limit?: number } = {}
   ) => {
@@ -443,6 +448,17 @@ export const api = {
     return res;
   },
 
+  deleteVehicle: async (id: number) => {
+    const res = await request<{ ok: boolean; deleted_id: number; reg_number: string }>(
+      `/vehicles/${id}`,
+      {
+        method: 'DELETE',
+      }
+    );
+    notifyMaintenanceUpdated();
+    return res;
+  },
+
   listDrivers: (
     params: {
       q?: string;
@@ -536,6 +552,11 @@ export const api = {
     request<{ driver: Driver }>(`/drivers/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    }),
+
+  deleteDriver: (id: number) =>
+    request<{ ok: boolean; deleted_id: number; full_name: string }>(`/drivers/${id}`, {
+      method: 'DELETE',
     }),
 
   listTrips: (

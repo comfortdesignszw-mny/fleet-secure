@@ -13,6 +13,7 @@ import {
   Phone,
   Plus,
   Search,
+  Trash2,
   UserCheck,
   UserPlus,
   X,
@@ -113,8 +114,9 @@ export const DriversView: React.FC<DriversViewProps> = ({
   onOpenChecklist,
   onCreateDriverLogin,
 }) => {
-  const canManage = userRole === 'SUPERVISOR' || userRole === 'ADMIN';
-  const canSeeMissingDocWarnings = userRole === 'SUPERVISOR' || userRole === 'ADMIN';
+  const canManage =
+    userRole === 'SUPERVISOR' || userRole === 'FLEET_MANAGER' || userRole === 'ADMIN';
+  const canSeeMissingDocWarnings = canManage;
   const isAdmin = userRole === 'ADMIN';
 
   const [items, setItems] = useState<Driver[]>([]);
@@ -193,6 +195,8 @@ export const DriversView: React.FC<DriversViewProps> = ({
   const [loadingExistingDocs, setLoadingExistingDocs] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [confirmDeleteDriver, setConfirmDeleteDriver] = useState<Driver | null>(null);
+  const [deletingDriver, setDeletingDriver] = useState(false);
 
   const applyOfflineDriverFilters = useCallback(
     (rawList: Driver[]): {
@@ -644,6 +648,72 @@ export const DriversView: React.FC<DriversViewProps> = ({
     }
   };
 
+  const handleDeleteDriver = async () => {
+    if (!confirmDeleteDriver) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setError('Connect to the internet before deleting a driver from the directory.');
+      setConfirmDeleteDriver(null);
+      return;
+    }
+    setDeletingDriver(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const target = confirmDeleteDriver;
+      await api.deleteDriver(target.id);
+      setConfirmDeleteDriver(null);
+      if (selectedId === target.id) {
+        setSelectedId(null);
+        setDetailDriver(null);
+      }
+      setNotice(`Permanently deleted driver ${target.full_name}.`);
+      await fetchDrivers();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not delete driver.');
+      setConfirmDeleteDriver(null);
+    } finally {
+      setDeletingDriver(false);
+    }
+  };
+
+  const deleteConfirmModal = confirmDeleteDriver ? (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-blue-950/50 backdrop-blur-xs p-4">
+      <div className="w-full max-w-md rounded-2xl border border-red-200 bg-white p-6 shadow-xl space-y-4">
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-100 text-red-700">
+            <Trash2 className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div>
+            <h2 className="font-display text-lg font-bold text-blue-950">
+              Delete Driver {confirmDeleteDriver.full_name}?
+            </h2>
+            <p className="mt-1 text-sm text-slate-600">
+              This permanently removes <strong>{confirmDeleteDriver.full_name}</strong> from the Drivers Directory. Drivers currently out on an open trip cannot be deleted.
+            </p>
+          </div>
+        </div>
+        <div className="flex gap-3 pt-1">
+          <button
+            type="button"
+            disabled={deletingDriver}
+            onClick={() => void handleDeleteDriver()}
+            className="flex-1 min-h-[44px] rounded-xl bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+          >
+            {deletingDriver ? 'Deleting...' : 'Yes, Delete Driver'}
+          </button>
+          <button
+            type="button"
+            disabled={deletingDriver}
+            onClick={() => setConfirmDeleteDriver(null)}
+            className="cyan-glow-outline min-h-[44px] rounded-xl border border-blue-200 bg-white px-4 text-sm font-semibold text-blue-900"
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   const totalPages = Math.max(1, Math.ceil(total / limit));
 
   if (selectedId !== null) {
@@ -668,7 +738,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
           </button>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {isAdmin && detailDriver && detailDriver.id > 0 && !detailDriver.linked_user_id && onCreateDriverLogin && (
+            {canManage && detailDriver && detailDriver.id > 0 && !detailDriver.linked_user_id && onCreateDriverLogin && (
               <button
                 type="button"
                 onClick={() =>
@@ -691,14 +761,26 @@ export const DriversView: React.FC<DriversViewProps> = ({
               </button>
             )}
             {canManage && detailDriver && (
-              <button
-                type="button"
-                onClick={() => void openEditModal(detailDriver)}
-                className="cyan-glow-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-sm font-semibold"
-              >
-                <Edit3 className="h-4 w-4" aria-hidden="true" />
-                <span>Edit Driver</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => void openEditModal(detailDriver)}
+                  className="cyan-glow-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-sm font-semibold"
+                >
+                  <Edit3 className="h-4 w-4" aria-hidden="true" />
+                  <span>Edit Driver</span>
+                </button>
+                {detailDriver.id > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteDriver(detailDriver)}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 text-sm font-semibold text-red-700 hover:bg-red-100"
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    <span>Delete</span>
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -1206,7 +1288,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
                           >
                             {d.id > 0 && (
                               <div className="inline-flex flex-wrap items-center justify-end gap-2">
-                                {isAdmin && !d.linked_user_id && onCreateDriverLogin && (
+                                {!d.linked_user_id && onCreateDriverLogin && (
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -1225,6 +1307,15 @@ export const DriversView: React.FC<DriversViewProps> = ({
                                 >
                                   <Edit3 className="h-3.5 w-3.5 text-cyan-600" aria-hidden="true" />
                                   <span>Manage</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteDriver(d)}
+                                  aria-label={`Delete driver ${d.full_name}`}
+                                  className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 text-xs font-semibold text-red-700 hover:bg-red-100"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Delete</span>
                                 </button>
                               </div>
                             )}
@@ -1303,7 +1394,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
                         days={d.days_to_expiry}
                       />
                       <div className="flex flex-wrap items-center gap-2">
-                        {isAdmin && d.id > 0 && !d.linked_user_id && onCreateDriverLogin && (
+                        {canManage && d.id > 0 && !d.linked_user_id && onCreateDriverLogin && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1317,16 +1408,30 @@ export const DriversView: React.FC<DriversViewProps> = ({
                           </button>
                         )}
                         {canManage && d.id > 0 && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void openEditModal(d);
-                            }}
-                            className="cyan-glow-outline min-h-[44px] rounded-lg border border-blue-200 bg-white px-3.5 text-sm font-semibold text-blue-900"
-                          >
-                            Manage
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void openEditModal(d);
+                              }}
+                              className="cyan-glow-outline min-h-[44px] rounded-lg border border-blue-200 bg-white px-3.5 text-sm font-semibold text-blue-900"
+                            >
+                              Manage
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setConfirmDeleteDriver(d);
+                              }}
+                              aria-label={`Delete driver ${d.full_name}`}
+                              className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 text-sm font-semibold text-red-700 hover:bg-red-100"
+                            >
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                              <span>Delete</span>
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
@@ -1702,6 +1807,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
           </div>
         </div>
       )}
+      {deleteConfirmModal}
     </div>
   );
 };

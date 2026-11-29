@@ -794,12 +794,13 @@ export function registerTripRoutes(
     let linkedChecklistId: number | null = null;
     if (parsedChecklistId !== null) {
       const chkRow = await c.env.DB.prepare(
-        `SELECT id, hirer_type, hirer_name, vehicle_id, reg_number, vehicle_type, hire_date, created_at, created_by, deleted_at
+        `SELECT id, trip_id, hirer_type, hirer_name, vehicle_id, reg_number, vehicle_type, hire_date, created_at, created_by, deleted_at
          FROM checklists WHERE id = ?`
       )
         .bind(parsedChecklistId)
         .first<{
           id: number;
+          trip_id: number | null;
           hirer_type: string;
           hirer_name: string;
           vehicle_id: number;
@@ -815,6 +816,17 @@ export function registerTripRoutes(
       }
       if (actor.role === 'DRIVER' && Number(chkRow.created_by) !== actor.id) {
         return c.json({ error: 'You can only link checklists that you created.' }, 403);
+      }
+      if (chkRow.trip_id !== null && Number(chkRow.trip_id) > 0) {
+        const existingTrip = await c.env.DB.prepare('SELECT id FROM trips WHERE id = ?')
+          .bind(chkRow.trip_id)
+          .first<{ id: number }>();
+        if (existingTrip) {
+          return c.json(
+            { error: `Checklist #${chkRow.id} is already linked to Trip #${chkRow.trip_id}.` },
+            409
+          );
+        }
       }
 
       const targetRegNumber = newVehicleSpec
@@ -1066,9 +1078,9 @@ export function registerTripRoutes(
 
     if (linkedChecklistId !== null) {
       await c.env.DB.prepare(
-        `UPDATE checklists SET trip_id = COALESCE(trip_id, ?) WHERE id = ?`
+        `UPDATE checklists SET trip_id = ?, updated_at = ? WHERE id = ?`
       )
-        .bind(tripId, linkedChecklistId)
+        .bind(tripId, nowIso, linkedChecklistId)
         .run();
     }
 

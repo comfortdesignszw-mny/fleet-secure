@@ -71,15 +71,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onBackHome,
 }) => {
   const isAdmin = currentUser.role === 'ADMIN';
+  const canManageStaff =
+    currentUser.role === 'ADMIN' ||
+    currentUser.role === 'SUPERVISOR' ||
+    currentUser.role === 'FLEET_MANAGER';
   const pinChangeRequired = currentUser.must_change_pin;
   const canLoadAdminData = isAdmin && !pinChangeRequired;
+  const canLoadStaffData = canManageStaff && !pinChangeRequired;
 
   const resolveDefaultTab = useCallback(
     (requested?: SettingsTab): SettingsTab => {
-      if (!isAdmin || pinChangeRequired) return 'pin';
+      if (pinChangeRequired || !canManageStaff) return 'pin';
+      if (!isAdmin) {
+        return requested === 'users' || requested === 'pin' ? requested : 'users';
+      }
       return requested ?? 'general';
     },
-    [isAdmin, pinChangeRequired]
+    [isAdmin, canManageStaff, pinChangeRequired]
   );
 
   const [tab, setTab] = useState<SettingsTab>(() => resolveDefaultTab(initialTab));
@@ -141,12 +149,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [editResetPin, setEditResetPin] = useState('');
   const [savingUser, setSavingUser] = useState(false);
 
+  // Delete user confirmation modal
+  const [confirmDeleteUser, setConfirmDeleteUser] = useState<UserPublic | null>(null);
+  const [deletingUser, setDeletingUser] = useState(false);
+
   useEffect(() => {
     setTab(resolveDefaultTab(initialTab));
   }, [initialTab, resolveDefaultTab]);
 
   useEffect(() => {
-    if (!pendingDriverLogin || !isAdmin || pinChangeRequired) return;
+    if (!pendingDriverLogin || !canManageStaff || pinChangeRequired) return;
     setTab('users');
     setNewFullName(pendingDriverLogin.fullName);
     setNewRole('DRIVER');
@@ -157,7 +169,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setUsersMsg(null);
     setShowCreateUser(true);
     onConsumePendingDriverLogin?.();
-  }, [pendingDriverLogin, isAdmin, pinChangeRequired, onConsumePendingDriverLogin]);
+  }, [pendingDriverLogin, canManageStaff, pinChangeRequired, onConsumePendingDriverLogin]);
 
   useEffect(() => {
     const syncPrefs = () => {
@@ -205,7 +217,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [loadGeneralSettings]);
 
   const loadUsers = useCallback(async () => {
-    if (!canLoadAdminData) return;
+    if (!canLoadStaffData) return;
     setLoadingUsers(true);
     setUsersErr(null);
     const trimmedQuery = userQuery.trim();
@@ -245,13 +257,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     } finally {
       setLoadingUsers(false);
     }
-  }, [canLoadAdminData, userQuery]);
+  }, [canLoadStaffData, userQuery]);
 
   useEffect(() => {
-    if (tab === 'users' && canLoadAdminData) {
+    if (tab === 'users' && canLoadStaffData) {
       void loadUsers();
     }
-  }, [tab, canLoadAdminData, loadUsers]);
+  }, [tab, canLoadStaffData, loadUsers]);
 
   const loadRecipients = useCallback(async () => {
     if (!canLoadAdminData) return;
@@ -294,11 +306,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [tab, canLoadAdminData, loadRecipients]);
 
   useEffect(() => {
-    if (!canLoadAdminData) return;
+    if (!canLoadStaffData) return;
     const handleReconnect = () => {
-      void loadGeneralSettings();
+      if (canLoadAdminData) void loadGeneralSettings();
       if (tab === 'users') void loadUsers();
-      if (tab === 'recipients') void loadRecipients();
+      if (tab === 'recipients' && canLoadAdminData) void loadRecipients();
     };
     window.addEventListener(ONLINE_RECONNECTED_EVENT, handleReconnect);
     window.addEventListener(OFFLINE_SYNCED_EVENT, handleReconnect);
@@ -306,7 +318,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       window.removeEventListener(ONLINE_RECONNECTED_EVENT, handleReconnect);
       window.removeEventListener(OFFLINE_SYNCED_EVENT, handleReconnect);
     };
-  }, [canLoadAdminData, tab, loadGeneralSettings, loadUsers, loadRecipients]);
+  }, [canLoadStaffData, canLoadAdminData, tab, loadGeneralSettings, loadUsers, loadRecipients]);
 
   const handleAddRecipient = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -606,17 +618,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const handleDeleteUser = async () => {
+    if (!confirmDeleteUser) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setUsersErr('Connect to the internet before deleting a staff account.');
+      setConfirmDeleteUser(null);
+      return;
+    }
+    setDeletingUser(true);
+    setUsersErr(null);
+    setUsersMsg(null);
+    try {
+      const target = confirmDeleteUser;
+      await api.deleteUser(target.id);
+      setConfirmDeleteUser(null);
+      setUsersMsg(`Deleted staff account ${target.full_name} (${target.username}).`);
+      await loadUsers();
+    } catch (err) {
+      setUsersErr(err instanceof ApiError ? err.message : 'Could not delete staff account.');
+      setConfirmDeleteUser(null);
+    } finally {
+      setDeletingUser(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="font-display text-2xl font-bold text-blue-950">
-            {isAdmin ? en.settings.title : 'Account Settings & PIN'}
+            {isAdmin
+              ? en.settings.title
+              : canManageStaff
+                ? 'Staff Accounts & Personal PIN'
+                : 'Account Settings & PIN'}
           </h1>
           <p className="mt-1 text-base text-blue-900/75">
             {isAdmin
               ? en.settings.subtitle
-              : 'Review your account details and update your personal sign-in PIN.'}
+              : canManageStaff
+                ? 'Manage staff accounts and roles, or update your personal sign-in PIN.'
+                : 'Review your account details and update your personal sign-in PIN.'}
           </p>
         </div>
         {onBackHome && (
@@ -631,36 +673,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </div>
 
-      {isAdmin && pinChangeRequired && (
+      {canManageStaff && pinChangeRequired && (
         <div
           role="status"
           className="rounded-2xl border border-amber-300 bg-amber-50 p-4 flex items-start gap-3 text-sm text-amber-950"
         >
           <ShieldAlert className="h-5 w-5 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
           <div>
-            <p className="font-semibold">Set your personal PIN to unlock Admin settings</p>
+            <p className="font-semibold">Set your personal PIN to unlock management settings</p>
             <p className="mt-0.5 text-amber-900/85">
-              Company Rules, Staff Accounts, and Notification Recipients will unlock automatically as soon as you save your new personal PIN below.
+              Staff Accounts{isAdmin ? ', Company Rules, and Notification Recipients' : ' & Roles'} will unlock automatically as soon as you save your new personal PIN below.
             </p>
           </div>
         </div>
       )}
 
-      {/* Segmented tabs (Admin sees all 4 tabs; Staff see Account & Change PIN) */}
-      {isAdmin && (
+      {/* Segmented tabs (Admin sees all 4 tabs; Supervisor/Fleet Manager see Staff Accounts & Change PIN; Drivers see Change PIN) */}
+      {canManageStaff && (
         <div className="inline-flex flex-wrap gap-1 rounded-xl border border-blue-200/80 bg-blue-50/70 p-1">
-          <button
-            type="button"
-            disabled={pinChangeRequired}
-            onClick={() => setTab('general')}
-            className={`min-h-[44px] rounded-lg px-4 text-sm font-semibold transition-all whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
-              tab === 'general'
-                ? 'cyan-glow-active'
-                : 'text-blue-900/75 hover:bg-white/70 hover:text-blue-950'
-            }`}
-          >
-            Company & Fuel Rules
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              disabled={pinChangeRequired}
+              onClick={() => setTab('general')}
+              className={`min-h-[44px] rounded-lg px-4 text-sm font-semibold transition-all whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
+                tab === 'general'
+                  ? 'cyan-glow-active'
+                  : 'text-blue-900/75 hover:bg-white/70 hover:text-blue-950'
+              }`}
+            >
+              Company & Fuel Rules
+            </button>
+          )}
           <button
             type="button"
             disabled={pinChangeRequired}
@@ -673,18 +717,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           >
             Staff Accounts & Roles
           </button>
-          <button
-            type="button"
-            disabled={pinChangeRequired}
-            onClick={() => setTab('recipients')}
-            className={`min-h-[44px] rounded-lg px-4 text-sm font-semibold transition-all whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
-              tab === 'recipients'
-                ? 'cyan-glow-active'
-                : 'text-blue-900/75 hover:bg-white/70 hover:text-blue-950'
-            }`}
-          >
-            Notification Recipients
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              disabled={pinChangeRequired}
+              onClick={() => setTab('recipients')}
+              className={`min-h-[44px] rounded-lg px-4 text-sm font-semibold transition-all whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
+                tab === 'recipients'
+                  ? 'cyan-glow-active'
+                  : 'text-blue-900/75 hover:bg-white/70 hover:text-blue-950'
+              }`}
+            >
+              Notification Recipients
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setTab('pin')}
@@ -951,7 +997,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </form>
       )}
 
-      {tab === 'users' && canLoadAdminData && (
+      {tab === 'users' && canLoadStaffData && (
         <div className="space-y-4">
           {usersOfflineUpdatedAt && (
             <div
@@ -1063,13 +1109,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => openEditUser(u)}
-                      className="cyan-glow-outline min-h-[44px] self-start sm:self-center rounded-xl border border-blue-200 bg-white px-4 py-2 text-sm font-semibold text-blue-900 whitespace-nowrap shrink-0"
-                    >
-                      Manage
-                    </button>
+                    <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditUser(u)}
+                        className="cyan-glow-outline min-h-[44px] rounded-xl border border-blue-200 bg-white px-4 py-2 text-sm font-semibold text-blue-900 whitespace-nowrap"
+                      >
+                        Manage
+                      </button>
+                      {u.id !== currentUser.id && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteUser(u)}
+                          aria-label={`Delete staff account ${u.full_name}`}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-sm font-semibold text-red-700 hover:bg-red-100 whitespace-nowrap"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                          <span>Delete</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1470,6 +1529,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {confirmDeleteUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-blue-950/50 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl border border-red-200 bg-white p-6 shadow-xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-100 text-red-700">
+                <Trash2 className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="font-display text-lg font-bold text-blue-950">
+                  Delete Staff Account {confirmDeleteUser.full_name}?
+                </h2>
+                <p className="mt-1 text-sm text-slate-600">
+                  This permanently removes <strong className="font-mono">{confirmDeleteUser.username}</strong> ({ROLE_LABELS[confirmDeleteUser.role]}). Accounts with recorded trips or checklists cannot be deleted — disable them instead.
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-3 pt-1">
+              <button
+                type="button"
+                disabled={deletingUser}
+                onClick={() => void handleDeleteUser()}
+                className="flex-1 min-h-[44px] rounded-xl bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+              >
+                {deletingUser ? 'Deleting...' : 'Yes, Delete Account'}
+              </button>
+              <button
+                type="button"
+                disabled={deletingUser}
+                onClick={() => setConfirmDeleteUser(null)}
+                className="cyan-glow-outline min-h-[44px] rounded-xl border border-blue-200 bg-white px-4 text-sm font-semibold text-blue-900"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -863,10 +863,144 @@ export function registerDirectoryRoutes(
     }
   );
 
+  app.delete(
+    '/vehicles/:id',
+    requireAuth,
+    requirePinChanged(),
+    requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
+    async (c) => {
+      const actor = c.get('user')!;
+      const id = Number(c.req.param('id'));
+      if (!Number.isInteger(id) || id <= 0) {
+        return c.json({ error: 'Invalid vehicle ID.' }, 400);
+      }
+
+      const existingRow = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ?`)
+        .bind(id)
+        .first<Record<string, unknown>>();
+      if (!existingRow) {
+        return c.json({ error: 'Vehicle not found.' }, 404);
+      }
+
+      const oldVehicle = mapVehicleRow(existingRow);
+
+      const openTrip = await c.env.DB.prepare(
+        "SELECT id, trip_type FROM trips WHERE vehicle_id = ? AND status = 'OPEN' LIMIT 1"
+      )
+        .bind(id)
+        .first<{ id: number; trip_type: string }>();
+      if (openTrip) {
+        return c.json(
+          {
+            error: `Cannot delete ${oldVehicle.reg_number} while it is currently on an open ${openTrip.trip_type.toLowerCase()} trip (#${openTrip.id}). Close the trip first.`,
+          },
+          409
+        );
+      }
+
+      const activeSubhire = await c.env.DB.prepare(
+        "SELECT id FROM subhire_receipts WHERE vehicle_id = ? AND status = 'ACTIVE' LIMIT 1"
+      )
+        .bind(id)
+        .first<{ id: number }>();
+      if (activeSubhire) {
+        return c.json(
+          {
+            error: `Cannot delete ${oldVehicle.reg_number} while it has an active subhire intake receipt (#${activeSubhire.id}). Release it back to the owner first.`,
+          },
+          409
+        );
+      }
+
+      const { results: tripRows } = await c.env.DB.prepare(
+        'SELECT id FROM trips WHERE vehicle_id = ?'
+      )
+        .bind(id)
+        .all<{ id: number }>();
+      const tripIds = tripRows.map((r) => Number(r.id));
+
+      if (tripIds.length > 0) {
+        const placeholders = tripIds.map(() => '?').join(', ');
+        await c.env.DB.prepare(
+          `UPDATE notifications SET trip_id = NULL WHERE trip_id IN (${placeholders})`
+        )
+          .bind(...tripIds)
+          .run();
+        await c.env.DB.prepare(
+          `DELETE FROM corrections WHERE target_table IN ('trips', 'trip_out', 'trip_in') AND target_id IN (${placeholders})`
+        )
+          .bind(...tripIds)
+          .run();
+      }
+
+      await c.env.DB.prepare('UPDATE trips SET checklist_id = NULL WHERE vehicle_id = ?')
+        .bind(id)
+        .run();
+      await c.env.DB.prepare('UPDATE subhire_receipts SET checklist_id = NULL WHERE vehicle_id = ?')
+        .bind(id)
+        .run();
+      await c.env.DB.prepare('DELETE FROM checklists WHERE vehicle_id = ?').bind(id).run();
+      await c.env.DB.prepare('DELETE FROM subhire_receipts WHERE vehicle_id = ?').bind(id).run();
+
+      if (tripIds.length > 0) {
+        const placeholders = tripIds.map(() => '?').join(', ');
+        await c.env.DB.prepare(`DELETE FROM trip_in WHERE trip_id IN (${placeholders})`)
+          .bind(...tripIds)
+          .run();
+        await c.env.DB.prepare(`DELETE FROM trip_out WHERE trip_id IN (${placeholders})`)
+          .bind(...tripIds)
+          .run();
+        await c.env.DB.prepare('DELETE FROM trips WHERE vehicle_id = ?').bind(id).run();
+      }
+
+      await c.env.DB.prepare('DELETE FROM vehicle_maintenance_logs WHERE vehicle_id = ?')
+        .bind(id)
+        .run();
+      await c.env.DB.prepare('DELETE FROM garage_visits WHERE vehicle_id = ?').bind(id).run();
+      await c.env.DB.prepare('DELETE FROM parts_purchase_requests WHERE vehicle_id = ?')
+        .bind(id)
+        .run();
+      await c.env.DB.prepare('DELETE FROM vehicles WHERE id = ?').bind(id).run();
+
+      await recordAudit(c.env.DB, {
+        userId: actor.id,
+        username: actor.username,
+        userRole: actor.role,
+        action: 'VEHICLE_DELETED',
+        entity: 'vehicles',
+        entityId: id,
+        oldValue: {
+          reg_number: oldVehicle.reg_number,
+          vehicle_type: oldVehicle.vehicle_type,
+          vehicle_class: oldVehicle.vehicle_class,
+          make_model: oldVehicle.make_model,
+          condition: oldVehicle.condition,
+          last_known_mileage: oldVehicle.last_known_mileage,
+        },
+        ip: getClientIp(c),
+        userAgent: getUserAgent(c),
+      });
+
+      await notifyManagersInApp(
+        c.env.DB,
+        {
+          eventType: 'VEHICLE_DELETED',
+          priority: 'HIGH',
+          title: `Vehicle deleted: ${oldVehicle.reg_number}`,
+          body: `${actor.full_name} permanently removed ${oldVehicle.make_model} (${oldVehicle.reg_number}) from the Vehicle Directory.`,
+        },
+        { env: c.env, roles: ['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER'] }
+      );
+
+      return c.json({ ok: true, deleted_id: id, reg_number: oldVehicle.reg_number });
+    }
+  );
+
   // ---------------- DRIVERS DIRECTORY ----------------
   app.get('/drivers', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
-    const canSeeMissingWarnings = actor.role === 'ADMIN' || actor.role === 'SUPERVISOR';
+    const canSeeMissingWarnings =
+      actor.role === 'ADMIN' || actor.role === 'SUPERVISOR' || actor.role === 'FLEET_MANAGER';
 
     const q = (c.req.query('q') || '').trim().toLowerCase();
     const status = (c.req.query('status') || '').trim();
@@ -942,7 +1076,8 @@ export function registerDirectoryRoutes(
 
   app.get('/drivers/:id', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
-    const canSeeMissingWarnings = actor.role === 'ADMIN' || actor.role === 'SUPERVISOR';
+    const canSeeMissingWarnings =
+      actor.role === 'ADMIN' || actor.role === 'SUPERVISOR' || actor.role === 'FLEET_MANAGER';
     const id = Number(c.req.param('id'));
     if (!Number.isInteger(id) || id <= 0) {
       return c.json({ error: 'Invalid driver ID.' }, 400);
@@ -1082,7 +1217,7 @@ export function registerDirectoryRoutes(
     '/drivers',
     requireAuth,
     requirePinChanged(),
-    requireRole(['SUPERVISOR', 'ADMIN']),
+    requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
       let body: {
@@ -1255,7 +1390,7 @@ export function registerDirectoryRoutes(
     '/drivers/:id',
     requireAuth,
     requirePinChanged(),
-    requireRole(['SUPERVISOR', 'ADMIN']),
+    requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
       const id = Number(c.req.param('id'));
@@ -1501,6 +1636,112 @@ export function registerDirectoryRoutes(
       );
 
       return c.json({ driver: updated });
+    }
+  );
+
+  app.delete(
+    '/drivers/:id',
+    requireAuth,
+    requirePinChanged(),
+    requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
+    async (c) => {
+      const actor = c.get('user')!;
+      const id = Number(c.req.param('id'));
+      if (!Number.isInteger(id) || id <= 0) {
+        return c.json({ error: 'Invalid driver ID.' }, 400);
+      }
+
+      const existingRow = await c.env.DB.prepare(`${DRIVER_DETAIL_SELECT_SQL} WHERE d.id = ?`)
+        .bind(id)
+        .first<Record<string, unknown>>();
+      if (!existingRow) {
+        return c.json({ error: 'Driver not found.' }, 404);
+      }
+
+      const oldDriver = mapDriverRow(existingRow, {
+        includeDocuments: false,
+        includeMissingWarning: false,
+      });
+
+      const openTrip = await c.env.DB.prepare(
+        "SELECT id, trip_type FROM trips WHERE driver_id = ? AND status = 'OPEN' LIMIT 1"
+      )
+        .bind(id)
+        .first<{ id: number; trip_type: string }>();
+      if (openTrip) {
+        return c.json(
+          {
+            error: `Cannot delete ${oldDriver.full_name} while they are currently on an open ${openTrip.trip_type.toLowerCase()} trip (#${openTrip.id}). Close the trip first.`,
+          },
+          409
+        );
+      }
+
+      await c.env.DB.prepare('UPDATE users SET driver_id = NULL WHERE driver_id = ?').bind(id).run();
+
+      const { results: tripRows } = await c.env.DB.prepare(
+        'SELECT id FROM trips WHERE driver_id = ?'
+      )
+        .bind(id)
+        .all<{ id: number }>();
+      const tripIds = tripRows.map((r) => Number(r.id));
+
+      if (tripIds.length > 0) {
+        const placeholders = tripIds.map(() => '?').join(', ');
+        await c.env.DB.prepare(
+          `UPDATE notifications SET trip_id = NULL WHERE trip_id IN (${placeholders})`
+        )
+          .bind(...tripIds)
+          .run();
+        await c.env.DB.prepare(
+          `UPDATE checklists SET trip_id = NULL WHERE trip_id IN (${placeholders})`
+        )
+          .bind(...tripIds)
+          .run();
+        await c.env.DB.prepare(
+          `DELETE FROM corrections WHERE target_table IN ('trips', 'trip_out', 'trip_in') AND target_id IN (${placeholders})`
+        )
+          .bind(...tripIds)
+          .run();
+        await c.env.DB.prepare(`DELETE FROM trip_in WHERE trip_id IN (${placeholders})`)
+          .bind(...tripIds)
+          .run();
+        await c.env.DB.prepare(`DELETE FROM trip_out WHERE trip_id IN (${placeholders})`)
+          .bind(...tripIds)
+          .run();
+        await c.env.DB.prepare('DELETE FROM trips WHERE driver_id = ?').bind(id).run();
+      }
+
+      await c.env.DB.prepare('DELETE FROM drivers WHERE id = ?').bind(id).run();
+
+      await recordAudit(c.env.DB, {
+        userId: actor.id,
+        username: actor.username,
+        userRole: actor.role,
+        action: 'DRIVER_DELETED',
+        entity: 'drivers',
+        entityId: id,
+        oldValue: {
+          full_name: oldDriver.full_name,
+          licence_number: oldDriver.licence_number,
+          phone: oldDriver.phone,
+        },
+        ip: getClientIp(c),
+        userAgent: getUserAgent(c),
+      });
+
+      await notifyManagersInApp(
+        c.env.DB,
+        {
+          eventType: 'DRIVER_DELETED',
+          priority: 'HIGH',
+          title: `Driver deleted: ${oldDriver.full_name}`,
+          body: `${actor.full_name} permanently removed driver ${oldDriver.full_name} from the Drivers Directory.`,
+        },
+        { env: c.env, roles: ['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER'] }
+      );
+
+      return c.json({ ok: true, deleted_id: id, full_name: oldDriver.full_name });
     }
   );
 }

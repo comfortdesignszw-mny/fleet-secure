@@ -408,7 +408,7 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
   const loadReferenceData = useCallback(async () => {
     try {
       const [vRes, tRes] = await Promise.all([
-        api.listVehicles({ limit: 250 }),
+        api.listVehicles({ limit: 500 }),
         api.listChecklistTemplates(true),
       ]);
       setVehicles(vRes.items);
@@ -2434,7 +2434,15 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setScreen('list')}
+              onClick={() => {
+                if (cReturnTarget && onCancelReturnToForm) {
+                  const target = cReturnTarget;
+                  setCReturnTarget(null);
+                  onCancelReturnToForm(target);
+                } else {
+                  setScreen('list');
+                }
+              }}
               className="cyan-glow-outline min-h-[50px] rounded-xl border border-blue-200 bg-white px-5 text-base font-medium text-blue-900"
             >
               Cancel
@@ -3346,9 +3354,22 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
                       )}
                     </span>
                     {c.trip_id && (
-                      <span className="inline-flex items-center rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-blue-900">
-                        Trip #{c.trip_id}
-                      </span>
+                      onOpenTrip ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenTrip(c.trip_id!);
+                          }}
+                          className="inline-flex items-center rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-blue-900 hover:bg-cyan-100"
+                        >
+                          Trip #{c.trip_id} &rarr;
+                        </button>
+                      ) : (
+                        <span className="inline-flex items-center rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-blue-900">
+                          Trip #{c.trip_id}
+                        </span>
+                      )
                     )}
                     {c.id < 0 && (
                       <span className="text-xs font-semibold text-amber-700">(Queued Offline)</span>

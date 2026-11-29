@@ -736,11 +736,14 @@ export function registerChecklistRoutes(
     }
 
     const tripId = body.trip_id && Number.isInteger(Number(body.trip_id)) ? Number(body.trip_id) : null;
-    let tripRow: { id: number; driver_id: number; vehicle_id: number } | null = null;
+    let tripRow: { id: number; driver_id: number; vehicle_id: number; checklist_id: number | null } | null =
+      null;
     if (tripId !== null) {
-      tripRow = await c.env.DB.prepare('SELECT id, driver_id, vehicle_id FROM trips WHERE id = ?')
+      tripRow = await c.env.DB.prepare(
+        'SELECT id, driver_id, vehicle_id, checklist_id FROM trips WHERE id = ?'
+      )
         .bind(tripId)
-        .first<{ id: number; driver_id: number; vehicle_id: number }>();
+        .first<{ id: number; driver_id: number; vehicle_id: number; checklist_id: number | null }>();
       if (!tripRow) {
         return c.json({ error: 'Linked trip record was not found.' }, 404);
       }
@@ -1026,12 +1029,21 @@ export function registerChecklistRoutes(
       .bind(colour, fuelType, nextServiceMileage, nextServiceMileage, mileageOut, mileageOut, vehicleId)
       .run();
 
-    if (tripId !== null) {
-      await c.env.DB.prepare(
-        `UPDATE trips SET checklist_id = COALESCE(checklist_id, ?) WHERE id = ?`
-      )
-        .bind(checklistId, tripId)
-        .run();
+    if (tripId !== null && tripRow !== null) {
+      let existingActiveChecklistId: number | null = null;
+      if (tripRow.checklist_id !== null && Number(tripRow.checklist_id) > 0) {
+        const activeChk = await c.env.DB.prepare(
+          'SELECT id FROM checklists WHERE id = ? AND deleted_at IS NULL'
+        )
+          .bind(tripRow.checklist_id)
+          .first<{ id: number }>();
+        existingActiveChecklistId = activeChk?.id ?? null;
+      }
+      if (existingActiveChecklistId === null) {
+        await c.env.DB.prepare(`UPDATE trips SET checklist_id = ? WHERE id = ?`)
+          .bind(checklistId, tripId)
+          .run();
+      }
     }
     if (subhireRow !== null) {
       await c.env.DB.prepare(

@@ -757,8 +757,8 @@ export function createApp() {
     return c.json({ settings: newSettings });
   });
 
-  // ---------------- USERS (ADMIN ONLY) ----------------
-  app.get('/users', requireAuth, requirePinChanged(), requireRole(['ADMIN']), async (c) => {
+  // ---------------- USERS (ADMIN, SUPERVISOR, FLEET MANAGER) ----------------
+  app.get('/users', requireAuth, requirePinChanged(), requireRole(['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER']), async (c) => {
     const q = (c.req.query('q') || '').trim().toLowerCase();
     const page = Math.max(1, Number(c.req.query('page') || 1));
     const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') || 25)));
@@ -792,7 +792,7 @@ export function createApp() {
     });
   });
 
-  app.post('/users', requireAuth, requirePinChanged(), requireRole(['ADMIN']), async (c) => {
+  app.post('/users', requireAuth, requirePinChanged(), requireRole(['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER']), async (c) => {
     const actor = c.get('user')!;
     let body: { username?: string; full_name?: string; role?: Role; pin?: string; driver_id?: number | null };
     try {
@@ -932,7 +932,7 @@ export function createApp() {
     return c.json({ user: created }, 201);
   });
 
-  app.patch('/users/:id', requireAuth, requirePinChanged(), requireRole(['ADMIN']), async (c) => {
+  app.patch('/users/:id', requireAuth, requirePinChanged(), requireRole(['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER']), async (c) => {
     const actor = c.get('user')!;
     const targetId = Number(c.req.param('id'));
     if (!Number.isInteger(targetId) || targetId <= 0) {
@@ -1078,6 +1078,138 @@ export function createApp() {
 
     return c.json({ user: updatedUser });
   });
+
+  app.delete(
+    '/users/:id',
+    requireAuth,
+    requirePinChanged(),
+    requireRole(['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER']),
+    async (c) => {
+      const actor = c.get('user')!;
+      const targetId = Number(c.req.param('id'));
+      if (!Number.isInteger(targetId) || targetId <= 0) {
+        return c.json({ error: 'Invalid user ID.' }, 400);
+      }
+      if (actor.id === targetId) {
+        return c.json({ error: 'You cannot delete your own signed-in account.' }, 400);
+      }
+
+      const existingRow = await c.env.DB.prepare(
+        'SELECT id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ?'
+      )
+        .bind(targetId)
+        .first<Record<string, unknown>>();
+      if (!existingRow) {
+        return c.json({ error: 'User account not found.' }, 404);
+      }
+      const oldUser = mapUserRow(existingRow);
+
+      if (oldUser.role === 'ADMIN' && oldUser.active) {
+        const adminCountRow = await c.env.DB.prepare(
+          `SELECT COUNT(*) as cnt FROM users WHERE role = 'ADMIN' AND active = 1 AND id != ?`
+        )
+          .bind(targetId)
+          .first<{ cnt: number }>();
+        if ((adminCountRow?.cnt ?? 0) === 0) {
+          return c.json({ error: 'You cannot delete the last active Administrator.' }, 400);
+        }
+      }
+
+      const historyCounts = await Promise.all([
+        c.env.DB.prepare('SELECT COUNT(*) as cnt FROM trip_out WHERE recorded_by = ?')
+          .bind(targetId)
+          .first<{ cnt: number }>(),
+        c.env.DB.prepare('SELECT COUNT(*) as cnt FROM trip_in WHERE recorded_by = ?')
+          .bind(targetId)
+          .first<{ cnt: number }>(),
+        c.env.DB.prepare('SELECT COUNT(*) as cnt FROM corrections WHERE corrected_by = ?')
+          .bind(targetId)
+          .first<{ cnt: number }>(),
+        c.env.DB.prepare('SELECT COUNT(*) as cnt FROM checklists WHERE created_by = ?')
+          .bind(targetId)
+          .first<{ cnt: number }>(),
+        c.env.DB.prepare('SELECT COUNT(*) as cnt FROM subhire_receipts WHERE created_by = ?')
+          .bind(targetId)
+          .first<{ cnt: number }>(),
+      ]);
+
+      const totalImmutableRefs = historyCounts.reduce((acc, r) => acc + Number(r?.cnt ?? 0), 0);
+      if (totalImmutableRefs > 0) {
+        return c.json(
+          {
+            error: `Cannot permanently delete ${oldUser.full_name} (${oldUser.username}) because they have recorded trips, checklists, subhires, or corrections. Disable their account instead.`,
+          },
+          409
+        );
+      }
+
+      await c.env.DB.prepare('UPDATE audit_log SET user_id = NULL WHERE user_id = ?')
+        .bind(targetId)
+        .run();
+      await c.env.DB.prepare('UPDATE drivers SET user_id = NULL WHERE user_id = ?')
+        .bind(targetId)
+        .run();
+      await c.env.DB.prepare('UPDATE drivers SET created_by = NULL WHERE created_by = ?')
+        .bind(targetId)
+        .run();
+      await c.env.DB.prepare('UPDATE checklists SET returned_by = NULL WHERE returned_by = ?')
+        .bind(targetId)
+        .run();
+      await c.env.DB.prepare('UPDATE checklists SET deleted_by = NULL WHERE deleted_by = ?')
+        .bind(targetId)
+        .run();
+      await c.env.DB.prepare(
+        'UPDATE vehicle_maintenance_logs SET created_by = NULL WHERE created_by = ?'
+      )
+        .bind(targetId)
+        .run();
+      await c.env.DB.prepare('UPDATE garage_visits SET requested_by = NULL WHERE requested_by = ?')
+        .bind(targetId)
+        .run();
+      await c.env.DB.prepare('UPDATE garage_visits SET approved_by = NULL WHERE approved_by = ?')
+        .bind(targetId)
+        .run();
+      await c.env.DB.prepare(
+        'UPDATE parts_purchase_requests SET requested_by = NULL WHERE requested_by = ?'
+      )
+        .bind(targetId)
+        .run();
+      await c.env.DB.prepare(
+        'UPDATE parts_purchase_requests SET authorized_by = NULL WHERE authorized_by = ?'
+      )
+        .bind(targetId)
+        .run();
+      await c.env.DB.prepare('UPDATE subhire_receipts SET released_by = NULL WHERE released_by = ?')
+        .bind(targetId)
+        .run();
+      await c.env.DB.prepare('DELETE FROM notification_recipients WHERE user_id = ?')
+        .bind(targetId)
+        .run();
+      await c.env.DB.prepare('DELETE FROM notifications WHERE recipient_user_id = ?')
+        .bind(targetId)
+        .run();
+      await c.env.DB.prepare('DELETE FROM users WHERE id = ?').bind(targetId).run();
+
+      await recordAudit(c.env.DB, {
+        userId: actor.id,
+        username: actor.username,
+        userRole: actor.role,
+        action: 'USER_DELETED',
+        entity: 'users',
+        entityId: targetId,
+        oldValue: {
+          username: oldUser.username,
+          full_name: oldUser.full_name,
+          role: oldUser.role,
+          active: oldUser.active,
+        },
+        ip: getClientIp(c),
+        userAgent: getUserAgent(c),
+      });
+
+      return c.json({ ok: true, deleted_id: targetId, username: oldUser.username });
+    }
+  );
 
   // ---------------- AUDIT LOG (SUPERVISOR / ADMIN, READ-ONLY) ----------------
   app.get(

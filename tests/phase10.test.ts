@@ -202,16 +202,16 @@ test('FLEET_MANAGER RBAC, Grounding authorization, Maintenance logs, Garage Visi
   const supCookie = await loginAndChangePin(app, env, 'sup1', '2222', '2288');
   const drvCookie = await loginAndChangePin(app, env, 'drv1', '3333', '3388');
 
-  // 1. FLEET_MANAGER cannot modify Drivers, Settings, or Staff Users (403)
+  // 1. FLEET_MANAGER can manage Drivers and Staff Users (201), but cannot modify Settings (403); DRIVER is blocked (403)
   const fmCreateDriver = await app.fetch(
     new Request('http://localhost/api/drivers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: fmCookie },
-      body: JSON.stringify({ full_name: 'Blocked Driver', phone: '+26377000111' }),
+      body: JSON.stringify({ full_name: 'Managed By FM Driver', phone: '+26377000111' }),
     }),
     env
   );
-  assert.equal(fmCreateDriver.status, 403);
+  assert.equal(fmCreateDriver.status, 201);
 
   const fmUpdateSettings = await app.fetch(
     new Request('http://localhost/api/settings', {
@@ -227,11 +227,31 @@ test('FLEET_MANAGER RBAC, Grounding authorization, Maintenance logs, Garage Visi
     new Request('http://localhost/api/users', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: fmCookie },
-      body: JSON.stringify({ username: 'x', full_name: 'X', role: 'DRIVER', pin: '1234' }),
+      body: JSON.stringify({ username: 'fm_staff_x', full_name: 'FM Staff X', role: 'DRIVER', pin: '1234' }),
     }),
     env
   );
-  assert.equal(fmCreateUser.status, 403);
+  assert.equal(fmCreateUser.status, 201);
+
+  const drvCreateDriver = await app.fetch(
+    new Request('http://localhost/api/drivers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: drvCookie },
+      body: JSON.stringify({ full_name: 'Blocked Driver', phone: '+26377000112' }),
+    }),
+    env
+  );
+  assert.equal(drvCreateDriver.status, 403);
+
+  const drvCreateUser = await app.fetch(
+    new Request('http://localhost/api/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: drvCookie },
+      body: JSON.stringify({ username: 'drv_x', full_name: 'Drv X', role: 'DRIVER', pin: '1234' }),
+    }),
+    env
+  );
+  assert.equal(drvCreateUser.status, 403);
 
   // Driver with complete Licence (number + copy) and NO DDC/Retest/Medical has zero missing_documents
   const drvCompleteLicRes = await app.fetch(
