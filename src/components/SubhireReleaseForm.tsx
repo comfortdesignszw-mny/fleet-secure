@@ -23,14 +23,17 @@ import {
   toHarareYmd,
   type ChecklistSummary,
   type FuelLevel,
+  type PlateScanResult,
   type ReleaseSubhirePayload,
   type SubhireReceipt,
   type UserPublic,
   type Vehicle,
 } from '../shared/types';
 import type { ChecklistPrefill } from './ChecklistsView';
+import { DashboardPhotoCapture } from './DashboardPhotoCapture';
 import { FuelGaugePicker } from './FuelGaugePicker';
 import { LinkChecklistModal } from './LinkChecklistModal';
+import { PlateScannerCard } from './PlateScannerCard';
 
 export interface SubhireReleaseChecklistTarget {
   mode: 'return_existing' | 'create_new';
@@ -90,8 +93,17 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
   onSavedAndOpenChecklist,
   onQueued,
 }) => {
-  const [activeReceipts, setActiveReceipts] = useState<SubhireReceipt[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [initialSubhireCache] = useState(() =>
+    readCachedEntry<SubhireReceipt[]>(CACHE_KEYS.subhiresActive)
+  );
+  const [initialChecklistCache] = useState(() =>
+    readCachedEntry<ChecklistSummary[]>(CACHE_KEYS.checklistsAll)
+  );
+
+  const [activeReceipts, setActiveReceipts] = useState<SubhireReceipt[]>(() =>
+    initialSubhireCache ? initialSubhireCache.data.filter((r) => r.status === 'ACTIVE') : []
+  );
+  const [loading, setLoading] = useState(() => !initialSubhireCache);
   const [showGuide, setShowGuide] = useState(false);
   const [search, setSearch] = useState('');
 
@@ -102,8 +114,13 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
   const [fuelOut, setFuelOut] = useState<FuelLevel | ''>('');
   const [checklistBy, setChecklistBy] = useState(user.full_name);
   const [notes, setNotes] = useState('');
+  const [dashboardPhotoOut, setDashboardPhotoOut] = useState<string | null>(null);
 
-  const [openOwnerChecklists, setOpenOwnerChecklists] = useState<ChecklistSummary[]>([]);
+  const [openOwnerChecklists, setOpenOwnerChecklists] = useState<ChecklistSummary[]>(() =>
+    initialChecklistCache
+      ? initialChecklistCache.data.filter((c) => c.status === 'out' && c.hirer_type === 'owner')
+      : []
+  );
   const [linkedChecklist, setLinkedChecklist] = useState<LinkedChecklistBadge | null>(null);
   const [showLinkModal, setShowLinkModal] = useState(false);
 
@@ -216,7 +233,7 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
         });
     };
 
-    load(true);
+    load(!initialSubhireCache);
     const onRefresh = () => load(false);
     window.addEventListener(ONLINE_RECONNECTED_EVENT, onRefresh);
     window.addEventListener(OFFLINE_SYNCED_EVENT, onRefresh);
@@ -225,7 +242,7 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
       window.removeEventListener(ONLINE_RECONNECTED_EVENT, onRefresh);
       window.removeEventListener(OFFLINE_SYNCED_EVENT, onRefresh);
     };
-  }, [selectedReceiptId]);
+  }, [selectedReceiptId, initialSubhireCache]);
 
   const filteredReceipts = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -462,6 +479,7 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
       closing_checklist_by: checklistBy.trim(),
       checklist_id: linkedChecklist ? linkedChecklist.id : null,
       notes: notes.trim(),
+      dashboard_photo_out: dashboardPhotoOut,
       device_time: deviceTime,
     };
     const summaryLabel = `Release Subhired · ${selectedReceipt.reg_number} → ${selectedReceipt.subhirer_name}`;
@@ -597,6 +615,19 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
                 {selectedReceipt.fuel_level} → {fuelOut}
               </dd>
             </div>
+            {dashboardPhotoOut && (
+              <div className="py-3 flex items-center justify-between gap-4">
+                <dt className="text-slate-500">Release dashboard photo</dt>
+                <dd className="flex items-center gap-2">
+                  <img
+                    src={dashboardPhotoOut}
+                    alt="Release dashboard evidence"
+                    className="h-12 w-16 rounded-lg border border-blue-200 object-cover"
+                  />
+                  <span className="text-xs font-medium text-emerald-700">Attached</span>
+                </dd>
+              </div>
+            )}
             <div className="py-3 flex justify-between gap-4">
               <dt className="text-slate-500">Closing Checklist Done By</dt>
               <dd className="font-semibold text-blue-950 text-right">{checklistBy.trim()}</dd>
@@ -815,6 +846,24 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
           </div>
         ) : (
           <>
+            <PlateScannerCard
+              mode="SUBHIRE_RELEASE"
+              onMatchedVehicle={(res: PlateScanResult) => {
+                const match = activeReceipts.find(
+                  (r) =>
+                    (res.active_subhire && r.id === res.active_subhire.id) ||
+                    (res.matched_vehicle && r.vehicle_id === res.matched_vehicle.id)
+                );
+                if (match) {
+                  handleSelectReceipt(String(match.id));
+                } else if (res.matched_vehicle) {
+                  setError(
+                    `Scanned plate ${res.matched_vehicle.reg_number} has no active received subhire awaiting release.`
+                  );
+                }
+              }}
+            />
+
             {/* Open Subhire Receipt Picker */}
             <div className="space-y-2.5">
               <label htmlFor="rel-subhire" className="block text-sm font-semibold text-blue-950">
@@ -959,6 +1008,13 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
                   label="Fuel Out (level when releasing to owner)"
                   value={fuelOut}
                   onChange={(lvl) => setFuelOut(lvl)}
+                />
+
+                {/* Release Dashboard Odometer & Fuel Photo Evidence */}
+                <DashboardPhotoCapture
+                  label="Release dashboard photo (mileage & fuel)"
+                  value={dashboardPhotoOut}
+                  onChange={setDashboardPhotoOut}
                 />
 
                 {/* Closing checklist + Owner Checklist Prompt */}

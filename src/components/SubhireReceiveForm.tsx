@@ -32,6 +32,7 @@ import {
   type ChecklistSummary,
   type CreateSubhirePayload,
   type FuelLevel,
+  type PlateScanResult,
   type SubhireReceipt,
   type UserPublic,
   type Vehicle,
@@ -39,8 +40,10 @@ import {
   type VehicleFuelType,
 } from '../shared/types';
 import type { ChecklistPrefill } from './ChecklistsView';
+import { DashboardPhotoCapture } from './DashboardPhotoCapture';
 import { FuelGaugePicker } from './FuelGaugePicker';
 import { LinkChecklistModal } from './LinkChecklistModal';
+import { PlateScannerCard } from './PlateScannerCard';
 
 interface SubhireReceiveFormProps {
   user: UserPublic;
@@ -103,9 +106,14 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
   onQueued,
 }) => {
   const canMaintain = user.role === 'FLEET_MANAGER' || user.role === 'ADMIN';
+  const [initialVehiclesCache] = useState(() =>
+    readCachedEntry<CachedVehiclesPayload>(CACHE_KEYS.vehiclesAll)
+  );
 
-  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
-  const [loadingVehicles, setLoadingVehicles] = useState(true);
+  const [vehicles, setVehicles] = useState<Vehicle[]>(() =>
+    initialVehiclesCache ? initialVehiclesCache.data.items.filter((v) => v.active) : []
+  );
+  const [loadingVehicles, setLoadingVehicles] = useState(() => !initialVehiclesCache);
   const [showGuide, setShowGuide] = useState(false);
 
   // Section A — Subhirer Details
@@ -135,6 +143,7 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
   const [linkedChecklist, setLinkedChecklist] = useState<LinkedChecklistBadge | null>(null);
   const [showLinkModal, setShowLinkModal] = useState(false);
   const [notes, setNotes] = useState('');
+  const [dashboardPhotoIn, setDashboardPhotoIn] = useState<string | null>(null);
 
   const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -269,8 +278,8 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
 
   useEffect(() => {
     let active = true;
-    const loadVehicles = () => {
-      setLoadingVehicles(true);
+    const loadVehicles = (showSpinner: boolean) => {
+      if (showSpinner) setLoadingVehicles(true);
       api
         .listVehicles({ limit: 500 })
         .then((res) => {
@@ -288,15 +297,16 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
           if (active) setLoadingVehicles(false);
         });
     };
-    loadVehicles();
-    window.addEventListener(ONLINE_RECONNECTED_EVENT, loadVehicles);
-    window.addEventListener(OFFLINE_SYNCED_EVENT, loadVehicles);
+    loadVehicles(!initialVehiclesCache);
+    const onRefresh = () => loadVehicles(false);
+    window.addEventListener(ONLINE_RECONNECTED_EVENT, onRefresh);
+    window.addEventListener(OFFLINE_SYNCED_EVENT, onRefresh);
     return () => {
       active = false;
-      window.removeEventListener(ONLINE_RECONNECTED_EVENT, loadVehicles);
-      window.removeEventListener(OFFLINE_SYNCED_EVENT, loadVehicles);
+      window.removeEventListener(ONLINE_RECONNECTED_EVENT, onRefresh);
+      window.removeEventListener(OFFLINE_SYNCED_EVENT, onRefresh);
     };
-  }, []);
+  }, [initialVehiclesCache]);
 
   const filteredVehicles = useMemo(() => {
     const q = vehicleSearch.trim().toLowerCase();
@@ -515,6 +525,7 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
       opening_checklist_by: checklistBy.trim(),
       checklist_id: linkedChecklist ? linkedChecklist.id : null,
       notes: notes.trim(),
+      dashboard_photo_in: dashboardPhotoIn,
       device_time: new Date().toISOString(),
       ...(vehicleEntryMode === 'existing' && selectedExistingVehicle
         ? { vehicle_id: selectedExistingVehicle.id }
@@ -645,6 +656,19 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
               <dt className="text-slate-500">Fuel when received</dt>
               <dd className="font-mono font-bold text-cyan-700">{fuelLevel}</dd>
             </div>
+            {dashboardPhotoIn && (
+              <div className="py-3 flex items-center justify-between gap-4">
+                <dt className="text-slate-500">Receiving dashboard photo</dt>
+                <dd className="flex items-center gap-2">
+                  <img
+                    src={dashboardPhotoIn}
+                    alt="Receiving dashboard evidence"
+                    className="h-12 w-16 rounded-lg border border-blue-200 object-cover"
+                  />
+                  <span className="text-xs font-medium text-emerald-700">Attached</span>
+                </dd>
+              </div>
+            )}
             <div className="py-3 flex justify-between gap-4">
               <dt className="text-slate-500">Checklist done by</dt>
               <dd className="font-semibold text-blue-950 text-right">
@@ -801,6 +825,26 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
             {error}
           </div>
         )}
+
+        <PlateScannerCard
+          mode="SUBHIRE_RECEIVE"
+          onMatchedVehicle={(res: PlateScanResult) => {
+            const mv = res.matched_vehicle;
+            if (!mv) return;
+            setVehicles((prev) => (prev.some((v) => v.id === mv.id) ? prev : [mv, ...prev]));
+            setVehicleEntryMode('existing');
+            setExistingVehicleId(String(mv.id));
+            setReceivedMileage(String(mv.last_known_mileage));
+            setError(null);
+          }}
+          onNewVehicleChoice={(plate, saveToDir) => {
+            setVehicleEntryMode('new');
+            setExistingVehicleId('');
+            setRegNumber(plate.toUpperCase());
+            setSaveToDirectory(saveToDir);
+            setError(null);
+          }}
+        />
 
         {/* Section A — Subhirer Details */}
         <div className="rounded-xl border border-blue-200/90 bg-blue-50/30 p-4 space-y-4">
@@ -1180,6 +1224,13 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
           label="Fuel level when received"
           value={fuelLevel}
           onChange={(lvl) => setFuelLevel(lvl)}
+        />
+
+        {/* Receiving Dashboard Odometer & Fuel Photo Evidence */}
+        <DashboardPhotoCapture
+          label="Receiving dashboard photo (mileage & fuel)"
+          value={dashboardPhotoIn}
+          onChange={setDashboardPhotoIn}
         />
 
         {/* Checklist done by + Link the Checklist (Owner's Checklist) */}

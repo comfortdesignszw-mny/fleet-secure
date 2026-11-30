@@ -26,12 +26,15 @@ import {
   type AppSettings,
   type ChecklistSummary,
   type FuelLevel,
+  type PlateScanResult,
   type TripFlag,
   type TripSummary,
   type TripType,
   type UserPublic,
 } from '../shared/types';
+import { DashboardPhotoCapture } from './DashboardPhotoCapture';
 import { FuelGaugePicker } from './FuelGaugePicker';
+import { PlateScannerCard } from './PlateScannerCard';
 
 export interface TripReturnChecklistTarget {
   checklistId: number;
@@ -62,6 +65,25 @@ interface InDraft {
   notes: string;
 }
 
+function readInitialOpenTrips(tripType: TripType): { items: TripSummary[]; hydrated: boolean } {
+  try {
+    const cached = localStorage.getItem(`fleet_secure_cache_open_trips_${tripType}`);
+    if (cached) {
+      return { items: JSON.parse(cached) as TripSummary[], hydrated: true };
+    }
+    const homeOngoing = localStorage.getItem('fleet_secure_cache_home_ongoing');
+    if (homeOngoing) {
+      const parsed = (JSON.parse(homeOngoing) as TripSummary[]).filter(
+        (t) => t.trip_type === tripType
+      );
+      return { items: parsed, hydrated: true };
+    }
+  } catch {
+    // Ignore cache parse error
+  }
+  return { items: [], hydrated: false };
+}
+
 export const TripInForm: React.FC<TripInFormProps> = ({
   tripType,
   user,
@@ -72,10 +94,11 @@ export const TripInForm: React.FC<TripInFormProps> = ({
   onQueued,
 }) => {
   const draftKey = `fleet_secure_draft_in_${tripType}`;
+  const [initialCache] = useState(() => readInitialOpenTrips(tripType));
 
-  const [openTrips, setOpenTrips] = useState<TripSummary[]>([]);
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
-  const [loading, setLoading] = useState(true);
+  const [openTrips, setOpenTrips] = useState<TripSummary[]>(() => initialCache.items);
+  const [settings, setSettings] = useState<AppSettings>(() => getCachedSettings() ?? DEFAULT_SETTINGS);
+  const [loading, setLoading] = useState(() => !initialCache.hydrated);
   const [showGuide, setShowGuide] = useState(false);
 
   const [selectedTripId, setSelectedTripId] = useState(
@@ -85,6 +108,7 @@ export const TripInForm: React.FC<TripInFormProps> = ({
   const [fuelIn, setFuelIn] = useState<FuelLevel | ''>('');
   const [checklistBy, setChecklistBy] = useState(user.full_name);
   const [notes, setNotes] = useState('');
+  const [dashboardPhotoIn, setDashboardPhotoIn] = useState<string | null>(null);
   const [matchingOpenChecklists, setMatchingOpenChecklists] = useState<ChecklistSummary[]>([]);
   const [loadingChecklists, setLoadingChecklists] = useState(false);
   const [submittingChecklistReturn, setSubmittingChecklistReturn] = useState(false);
@@ -176,7 +200,7 @@ export const TripInForm: React.FC<TripInFormProps> = ({
         });
     };
 
-    loadOpenTrips(true);
+    loadOpenTrips(!initialCache.hydrated);
     const onRefresh = () => loadOpenTrips(false);
     window.addEventListener(ONLINE_RECONNECTED_EVENT, onRefresh);
     window.addEventListener(OFFLINE_SYNCED_EVENT, onRefresh);
@@ -185,7 +209,7 @@ export const TripInForm: React.FC<TripInFormProps> = ({
       window.removeEventListener(ONLINE_RECONNECTED_EVENT, onRefresh);
       window.removeEventListener(OFFLINE_SYNCED_EVENT, onRefresh);
     };
-  }, [tripType]);
+  }, [tripType, initialCache.hydrated]);
 
   const selectedTrip = useMemo(
     () => openTrips.find((t) => String(t.id) === selectedTripId) || null,
@@ -335,6 +359,7 @@ export const TripInForm: React.FC<TripInFormProps> = ({
       fuel_in: fuelIn,
       closing_checklist_by: checklistBy.trim(),
       notes: notes.trim(),
+      dashboard_photo_in: dashboardPhotoIn,
       device_time: deviceTime,
     };
     const summaryLabel = `${tripType === 'HIRE' ? 'Hire Return' : 'Errand Return'} · ${selectedTrip.reg_number} (Trip #${selectedTrip.id})`;
@@ -438,6 +463,7 @@ export const TripInForm: React.FC<TripInFormProps> = ({
       fuel_in: fuelIn,
       closing_checklist_by: checklistBy.trim(),
       notes: notes.trim(),
+      dashboard_photo_in: dashboardPhotoIn,
       device_time: deviceTime,
     };
 
@@ -548,6 +574,19 @@ export const TripInForm: React.FC<TripInFormProps> = ({
               <dt className="text-slate-500">Closing checklist by</dt>
               <dd className="font-semibold text-blue-950 text-right">{checklistBy.trim()}</dd>
             </div>
+            {dashboardPhotoIn && (
+              <div className="py-3 flex items-center justify-between gap-4">
+                <dt className="text-slate-500">Return dashboard photo</dt>
+                <dd className="flex items-center gap-2">
+                  <img
+                    src={dashboardPhotoIn}
+                    alt="Return dashboard evidence"
+                    className="h-12 w-16 rounded-lg border border-blue-200 object-cover"
+                  />
+                  <span className="text-xs font-medium text-emerald-700">Attached</span>
+                </dd>
+              </div>
+            )}
           </dl>
 
           {liveCalc.fuelMismatch && (
@@ -714,6 +753,27 @@ export const TripInForm: React.FC<TripInFormProps> = ({
           </div>
         ) : (
           <>
+            <PlateScannerCard
+              mode={tripType === 'HIRE' ? 'HIRE_IN' : 'ERRAND_IN'}
+              onMatchedVehicle={(res: PlateScanResult) => {
+                const match = openTrips.find(
+                  (t) =>
+                    (res.open_trip && t.id === res.open_trip.id) ||
+                    (res.matched_vehicle && t.vehicle_id === res.matched_vehicle.id)
+                );
+                if (match) {
+                  setSelectedTripId(String(match.id));
+                  setError(null);
+                } else if (res.matched_vehicle) {
+                  setError(
+                    `Scanned plate ${res.matched_vehicle.reg_number} does not have an ongoing ${
+                      tripType === 'HIRE' ? 'hire' : 'errand'
+                    } awaiting return.`
+                  );
+                }
+              }}
+            />
+
             <div>
               <label htmlFor="in-trip" className="block text-sm font-semibold text-blue-950">
                 Select Ongoing {tripType === 'HIRE' ? 'Hire' : 'Errand'}
@@ -782,6 +842,13 @@ export const TripInForm: React.FC<TripInFormProps> = ({
                   label="Fuel when returning"
                   value={fuelIn}
                   onChange={(lvl) => setFuelIn(lvl)}
+                />
+
+                {/* Return Dashboard Odometer & Fuel Photo Evidence */}
+                <DashboardPhotoCapture
+                  label="Return dashboard photo (mileage & fuel)"
+                  value={dashboardPhotoIn}
+                  onChange={setDashboardPhotoIn}
                 />
 
                 {/* Locked live calculation box */}

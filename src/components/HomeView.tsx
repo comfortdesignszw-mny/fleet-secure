@@ -17,7 +17,6 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
-  WifiOff,
   Wrench,
   X,
 } from 'lucide-react';
@@ -136,6 +135,25 @@ function formatElapsed(outAt: string): string {
   return `${days}d ${remHours}h out`;
 }
 
+function readInitialOngoing(): { items: TripSummary[]; hydrated: boolean } {
+  const cachedV2 = readCachedEntry<TripSummary[]>('home_ongoing');
+  if (cachedV2) return { items: cachedV2.data, hydrated: true };
+  const cachedTripsAll = readCachedEntry<CachedTripsPayload>(CACHE_KEYS.tripsAll);
+  if (cachedTripsAll) {
+    return {
+      items: cachedTripsAll.data.items.filter((t) => t.status === 'OPEN'),
+      hydrated: true,
+    };
+  }
+  try {
+    const legacy = localStorage.getItem('fleet_secure_cache_home_ongoing');
+    if (legacy) return { items: JSON.parse(legacy) as TripSummary[], hydrated: true };
+  } catch {
+    // Ignore cache parse error
+  }
+  return { items: [], hydrated: false };
+}
+
 export const HomeView: React.FC<HomeViewProps> = ({
   user,
   companyName,
@@ -151,12 +169,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onSavedReturnAndOpenChecklist,
   onSavedSubhireReleaseAndOpenChecklist,
 }) => {
+  const [initialOngoing] = useState(() => readInitialOngoing());
   const [mode, setMode] = useState<ActiveYardMode>(null);
   const [restoredChecklist, setRestoredChecklist] = useState<ChecklistSummary | null>(null);
-  const [ongoing, setOngoing] = useState<TripSummary[]>([]);
-  const [loadingOngoing, setLoadingOngoing] = useState(true);
-  const [usingOngoingCache, setUsingOngoingCache] = useState(false);
-  const [ongoingCacheUpdatedAt, setOngoingCacheUpdatedAt] = useState<string | null>(null);
+  const [ongoing, setOngoing] = useState<TripSummary[]>(() => initialOngoing.items);
+  const [loadingOngoing, setLoadingOngoing] = useState(() => !initialOngoing.hydrated);
   const [queuedEntries, setQueuedEntries] = useState<QueuedTripEntry[]>(() => getOfflineQueue());
   const [syncingQueue, setSyncingQueue] = useState(false);
   const [showSandboxSeed, setShowSandboxSeed] = useState(false);
@@ -187,9 +204,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
   }, [ongoing]);
 
   const loadOngoing = useCallback(async () => {
-    setLoadingOngoing(true);
-    setUsingOngoingCache(false);
-    setOngoingCacheUpdatedAt(null);
+    if (ongoing.length === 0 && !initialOngoing.hydrated) {
+      setLoadingOngoing(true);
+    }
     try {
       const res = await api.listTrips({ status: 'OPEN', limit: 50 });
       setOngoing(res.items);
@@ -206,11 +223,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
         ? readCachedEntry<CachedTripsPayload>(CACHE_KEYS.tripsAll)
         : null;
       let items: TripSummary[] | null = cachedV2?.data ?? null;
-      let updatedAt: string | null = cachedV2?.updatedAt ?? null;
 
       if (!items && cachedTripsAll) {
         items = cachedTripsAll.data.items.filter((t) => t.status === 'OPEN');
-        updatedAt = cachedTripsAll.updatedAt;
       }
       if (!items) {
         try {
@@ -223,14 +238,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       if (items) {
         setOngoing(items);
-        setUsingOngoingCache(true);
-        setOngoingCacheUpdatedAt(updatedAt);
         void notifyDueHiresLocally(items);
       }
     } finally {
       setLoadingOngoing(false);
     }
-  }, []);
+  }, [initialOngoing.hydrated, ongoing.length]);
 
   useEffect(() => {
     if (pendingYardRestore) return;
@@ -926,7 +939,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-amber-950">
-              <WifiOff className="h-5 w-5 text-amber-700 shrink-0" aria-hidden="true" />
+              <Clock className="h-5 w-5 text-amber-700 shrink-0" aria-hidden="true" />
               <h2 id="waiting-queue-heading" className="text-base font-bold">
                 Waiting to send ({queuedEntries.length})
               </h2>
@@ -995,12 +1008,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <h2 id="ongoing-heading" className="text-base font-semibold text-blue-950">
                   Ongoing Trips ({ongoing.length})
                 </h2>
-                {usingOngoingCache && (
-                  <p className="text-xs font-medium text-amber-800 mt-0.5">
-                    Offline cached snapshot
-                    {ongoingCacheUpdatedAt ? ` · updated ${formatHarareTime(ongoingCacheUpdatedAt)} CAT` : ''}
-                  </p>
-                )}
               </div>
               <button
                 type="button"

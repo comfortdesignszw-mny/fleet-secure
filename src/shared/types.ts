@@ -80,6 +80,7 @@ export type VehicleCondition = (typeof VEHICLE_CONDITIONS)[number];
 
 export interface UserPublic {
   id: number;
+  tenant_id?: number;
   username: string;
   full_name: string;
   role: Role;
@@ -116,6 +117,7 @@ export interface AuditVerifyResult {
 
 export interface AppSettings {
   company_name: string;
+  company_logo: string;
   contact_numbers: string;
   company_address: string;
   economy_tank_litres: string;
@@ -128,6 +130,7 @@ export interface AppSettings {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   company_name: 'Fleet Secure Rentals',
+  company_logo: '',
   contact_numbers: '+263 242 000 000',
   company_address: 'Harare, Zimbabwe',
   economy_tank_litres: '60',
@@ -239,6 +242,8 @@ export interface TripOutRecord {
   fuel_out: FuelLevel;
   opening_checklist_by: string;
   notes: string;
+  dashboard_photo_out?: string | null;
+  dashboard_photo_out_at?: string | null;
   flags: TripFlag[];
   recorded_by: number;
   recorded_by_name?: string;
@@ -253,6 +258,8 @@ export interface TripInRecord {
   fuel_in: FuelLevel;
   closing_checklist_by: string;
   notes: string;
+  dashboard_photo_in?: string | null;
+  dashboard_photo_in_at?: string | null;
   recorded_by: number;
   recorded_by_name?: string;
   total_mileage: number;
@@ -304,6 +311,8 @@ export interface TripSummary {
   flags: TripFlag[];
   correction_count: number;
   is_overdue: boolean;
+  has_dashboard_photo_out?: boolean;
+  has_dashboard_photo_in?: boolean;
   checklist_id?: number | null;
   checklist_status?: ChecklistStatus | null;
   checklist_hirer_type?: ChecklistHirerType | null;
@@ -352,6 +361,7 @@ export interface CreateTripOutPayload {
   opening_checklist_by?: string;
   checklist_id?: number | null;
   notes?: string;
+  dashboard_photo_out?: string | null;
   device_time?: string;
 }
 
@@ -446,6 +456,7 @@ export interface ReportPreviewData {
   title: string;
   company: {
     name: string;
+    logo?: string;
     contact_numbers: string;
     address: string;
   };
@@ -927,6 +938,9 @@ export interface SubhireReceipt {
   fuel_level: FuelLevel;
   opening_checklist_by: string;
   notes: string;
+  dashboard_photo_in?: string | null;
+  dashboard_photo_in_at?: string | null;
+  has_dashboard_photo_in?: boolean;
   status: 'ACTIVE' | 'RETURNED';
   received_at: string;
   device_time: string | null;
@@ -934,6 +948,9 @@ export interface SubhireReceipt {
   release_fuel_level?: FuelLevel | null;
   closing_checklist_by?: string | null;
   release_notes?: string;
+  dashboard_photo_out?: string | null;
+  dashboard_photo_out_at?: string | null;
+  has_dashboard_photo_out?: boolean;
   released_at?: string | null;
   released_by?: number | null;
   released_by_name?: string;
@@ -965,6 +982,7 @@ export interface CreateSubhirePayload {
   fuel_level: FuelLevel;
   opening_checklist_by: string;
   notes?: string;
+  dashboard_photo_in?: string | null;
   device_time?: string;
 }
 
@@ -974,7 +992,24 @@ export interface ReleaseSubhirePayload {
   closing_checklist_by: string;
   checklist_id?: number | null;
   notes?: string;
+  dashboard_photo_out?: string | null;
   device_time?: string;
+}
+
+export interface PlateScanResult {
+  detected_plate: string;
+  normalized_plate: string;
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW';
+  notes?: string;
+  matched_vehicle: Vehicle | null;
+  inactive_vehicle?: {
+    id: number;
+    reg_number: string;
+    make_model: string;
+    vehicle_type: string;
+  } | null;
+  open_trip: TripSummary | null;
+  active_subhire: SubhireReceipt | null;
 }
 
 // ==================== CHECKLIST & VEHICLE MATCHING RULES ====================

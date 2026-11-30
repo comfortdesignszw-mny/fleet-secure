@@ -107,6 +107,42 @@ function LicenceExpiryIndicator({
   return <span className="text-sm text-slate-400">Not recorded</span>;
 }
 
+function readInitialDriversState(): {
+  items: Driver[];
+  total: number;
+  expiringCount: number;
+  missingDocsCount: number;
+  hydrated: boolean;
+} {
+  const cachedV2 = readCachedEntry<CachedDriversPayload>(CACHE_KEYS.driversAll);
+  if (cachedV2) {
+    const active = cachedV2.data.items.filter((d) => d.active);
+    return {
+      items: active.slice(0, 25),
+      total: active.length,
+      expiringCount: cachedV2.data.expiringCount ?? 0,
+      missingDocsCount: cachedV2.data.missingDocsCount ?? 0,
+      hydrated: true,
+    };
+  }
+  try {
+    const legacy = localStorage.getItem(LEGACY_CACHE_KEY);
+    if (legacy) {
+      const parsed = JSON.parse(legacy) as Driver[];
+      return {
+        items: parsed.slice(0, 25),
+        total: parsed.length,
+        expiringCount: 0,
+        missingDocsCount: 0,
+        hydrated: true,
+      };
+    }
+  } catch {
+    // Ignore cache parse error
+  }
+  return { items: [], total: 0, expiringCount: 0, missingDocsCount: 0, hydrated: false };
+}
+
 export const DriversView: React.FC<DriversViewProps> = ({
   userRole,
   initialDriverId = null,
@@ -118,11 +154,12 @@ export const DriversView: React.FC<DriversViewProps> = ({
     userRole === 'SUPERVISOR' || userRole === 'FLEET_MANAGER' || userRole === 'ADMIN';
   const canSeeMissingDocWarnings = canManage;
   const isAdmin = userRole === 'ADMIN';
+  const [initialCache] = useState(() => readInitialDriversState());
 
-  const [items, setItems] = useState<Driver[]>([]);
-  const [total, setTotal] = useState(0);
-  const [expiringCount, setExpiringCount] = useState(0);
-  const [missingDocsCount, setMissingDocsCount] = useState(0);
+  const [items, setItems] = useState<Driver[]>(() => initialCache.items);
+  const [total, setTotal] = useState(() => initialCache.total);
+  const [expiringCount, setExpiringCount] = useState(() => initialCache.expiringCount);
+  const [missingDocsCount, setMissingDocsCount] = useState(() => initialCache.missingDocsCount);
   const [page, setPage] = useState(1);
   const limit = 25;
 
@@ -133,9 +170,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
   const [missingDocsOnly, setMissingDocsOnly] = useState(false);
   const [includeInactive, setIncludeInactive] = useState(false);
 
-  const [loading, setLoading] = useState(true);
-  const [usingCache, setUsingCache] = useState(false);
-  const [cacheUpdatedAt, setCacheUpdatedAt] = useState<string | null>(null);
+  const [loading, setLoading] = useState(() => !initialCache.hydrated);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -255,10 +290,11 @@ export const DriversView: React.FC<DriversViewProps> = ({
   );
 
   const fetchDrivers = useCallback(async () => {
-    setLoading(true);
+    const cachedV2 = readCachedEntry<CachedDriversPayload>(CACHE_KEYS.driversAll);
+    if (!cachedV2 && items.length === 0) {
+      setLoading(true);
+    }
     setError(null);
-    setUsingCache(false);
-    setCacheUpdatedAt(null);
     try {
       const res = await api.listDrivers({
         q: query,
@@ -279,10 +315,9 @@ export const DriversView: React.FC<DriversViewProps> = ({
 
       // Update unified offline cache snapshot when viewing the unfiltered first page
       if (!query && !statusFilter && !expiringOnly && !missingDocsOnly && page === 1) {
-        const existingCache = readCachedEntry<CachedDriversPayload>(CACHE_KEYS.driversAll);
         const existingInactive =
-          !includeInactive && existingCache
-            ? existingCache.data.items.filter((d) => !d.active)
+          !includeInactive && cachedV2
+            ? cachedV2.data.items.filter((d) => !d.active)
             : [];
         const merged = [
           ...res.items.map(stripHeavyDriverDocuments),
@@ -305,9 +340,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
       }
     } catch (err) {
       if (isLikelyNetworkError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-        const cachedV2 = readCachedEntry<CachedDriversPayload>(CACHE_KEYS.driversAll);
         let rawList: Driver[] | null = cachedV2?.data.items ?? null;
-        let updatedAt = cachedV2?.updatedAt ?? null;
         if (!rawList) {
           try {
             const legacy = localStorage.getItem(LEGACY_CACHE_KEY);
@@ -322,10 +355,8 @@ export const DriversView: React.FC<DriversViewProps> = ({
           setTotal(applied.total);
           setExpiringCount(applied.expiringCount);
           setMissingDocsCount(applied.missingDocsCount);
-          setUsingCache(true);
-          setCacheUpdatedAt(updatedAt);
         } else {
-          setError('You appear to be offline and no cached driver list is available.');
+          setError('No cached driver list is available yet for offline viewing.');
         }
       } else {
         setError(err instanceof ApiError ? err.message : 'Could not load drivers.');
@@ -342,14 +373,20 @@ export const DriversView: React.FC<DriversViewProps> = ({
     includeInactive,
     page,
     applyOfflineDriverFilters,
+    items.length,
   ]);
 
   const loadDriverDetail = useCallback(async (id: number) => {
     setSelectedId(id);
-    setDetailLoading(true);
+    const cachedDetail = readCachedEntry<CachedDriverDetail>(CACHE_KEYS.driverDetail(id));
+    if (cachedDetail) {
+      setDetailDriver(cachedDetail.data.driver);
+      setDetailTrips(cachedDetail.data.trips);
+      setDetailLoading(false);
+    } else {
+      setDetailLoading(true);
+    }
     setError(null);
-    setUsingCache(false);
-    setCacheUpdatedAt(null);
     try {
       const res = await api.getDriver(id);
       setDetailDriver(res.driver);
@@ -360,22 +397,17 @@ export const DriversView: React.FC<DriversViewProps> = ({
       });
     } catch (err) {
       if (isLikelyNetworkError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-        const cachedDetail = readCachedEntry<CachedDriverDetail>(CACHE_KEYS.driverDetail(id));
         if (cachedDetail) {
           setDetailDriver(cachedDetail.data.driver);
           setDetailTrips(cachedDetail.data.trips);
-          setUsingCache(true);
-          setCacheUpdatedAt(cachedDetail.updatedAt);
         } else {
           const cachedList = readCachedEntry<CachedDriversPayload>(CACHE_KEYS.driversAll);
           const listMatch = cachedList?.data.items.find((d) => d.id === id);
           if (listMatch) {
             setDetailDriver(listMatch);
             setDetailTrips([]);
-            setUsingCache(true);
-            setCacheUpdatedAt(cachedList?.updatedAt ?? null);
           } else {
-            setError('You are offline and this driver’s details have not been cached yet.');
+            setError('This driver’s details have not been cached locally yet.');
           }
         }
       } else {
@@ -785,15 +817,6 @@ export const DriversView: React.FC<DriversViewProps> = ({
           </div>
         </div>
 
-        {usingCache && (
-          <div
-            role="status"
-            className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900"
-          >
-            Offline mode — showing cached driver details
-            {cacheUpdatedAt ? ` (last updated ${formatHarareTime(cacheUpdatedAt)} CAT)` : ''}. Will refresh automatically when connection returns.
-          </div>
-        )}
         {notice && (
           <div
             role="status"
@@ -1071,16 +1094,6 @@ export const DriversView: React.FC<DriversViewProps> = ({
           >
             {missingDocsOnly ? 'Show All Drivers' : 'Filter Missing Docs'}
           </button>
-        </div>
-      )}
-
-      {usingCache && (
-        <div
-          role="status"
-          className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900"
-        >
-          Offline mode — showing cached drivers directory
-          {cacheUpdatedAt ? ` (last updated ${formatHarareTime(cacheUpdatedAt)} CAT)` : ''}. Ready to sync &amp; update automatically on active connection.
         </div>
       )}
 

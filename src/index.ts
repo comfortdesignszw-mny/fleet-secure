@@ -3,6 +3,7 @@ import { createApp } from './server/app';
 import {
   checkAndNotifyOverdueHires,
   checkAndNotifyVehicleServiceDues,
+  purgeExpiredDashboardPhotos,
 } from './server/notifications';
 import type { AppEnv } from './server/types';
 
@@ -51,6 +52,7 @@ export default {
       Promise.allSettled([
         checkAndNotifyOverdueHires(env.DB, { env }),
         checkAndNotifyVehicleServiceDues(env.DB, { env }),
+        purgeExpiredDashboardPhotos(env.DB),
       ])
     );
   },

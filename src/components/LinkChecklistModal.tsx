@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, ClipboardCheck, FilePlus2, Search, ShieldCheck, WifiOff, X } from 'lucide-react';
+import { Check, ClipboardCheck, FilePlus2, Search, ShieldCheck, X } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { CACHE_KEYS, readCachedEntry } from '../lib/offlineCache';
 import { isLikelyNetworkError } from '../lib/offlineQueue';
@@ -34,9 +34,15 @@ export const LinkChecklistModal: React.FC<LinkChecklistModalProps> = ({
   onCreateNew,
   onClose,
 }) => {
-  const [items, setItems] = useState<ChecklistSummary[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [usingCache, setUsingCache] = useState(false);
+  const [initialCache] = useState(() =>
+    readCachedEntry<ChecklistSummary[]>(CACHE_KEYS.checklistsAll)
+  );
+  const [items, setItems] = useState<ChecklistSummary[]>(() =>
+    initialCache
+      ? initialCache.data.filter((c) => c.hirer_type === hirerType && c.id > 0)
+      : []
+  );
+  const [loading, setLoading] = useState(() => !initialCache);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
 
@@ -44,9 +50,11 @@ export const LinkChecklistModal: React.FC<LinkChecklistModalProps> = ({
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
+    const cached = readCachedEntry<ChecklistSummary[]>(CACHE_KEYS.checklistsAll);
+    if (!cached && items.length === 0) {
+      setLoading(true);
+    }
     setError(null);
-    setUsingCache(false);
 
     api
       .listChecklists({ hirer_type: hirerType, limit: 100 })
@@ -57,10 +65,8 @@ export const LinkChecklistModal: React.FC<LinkChecklistModalProps> = ({
       .catch((err) => {
         if (!active) return;
         if (isLikelyNetworkError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-          const cached = readCachedEntry<ChecklistSummary[]>(CACHE_KEYS.checklistsAll);
           if (cached) {
             setItems(cached.data.filter((c) => c.hirer_type === hirerType && c.id > 0));
-            setUsingCache(true);
             return;
           }
         }
@@ -73,7 +79,7 @@ export const LinkChecklistModal: React.FC<LinkChecklistModalProps> = ({
     return () => {
       active = false;
     };
-  }, [hirerType]);
+  }, [hirerType, items.length]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -224,13 +230,6 @@ export const LinkChecklistModal: React.FC<LinkChecklistModalProps> = ({
             <span>Create New Checklist</span>
           </button>
         </div>
-
-        {usingCache && (
-          <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
-            <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Offline mode — showing locally cached {roleNoun} checklists.</span>
-          </div>
-        )}
 
         {error && (
           <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-800">

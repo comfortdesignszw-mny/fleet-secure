@@ -26,8 +26,30 @@ import { checkAndNotifyVehicleServiceDues, notifyManagersInApp } from './notific
 import type { AppEnv } from './types';
 
 const VALID_FUEL_TYPES: readonly VehicleFuelType[] = ['diesel', 'petrol', 'ev'];
+const DASHBOARD_PHOTO_RE = /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i;
+const MAX_DASHBOARD_PHOTO_LEN = 550_000;
 
-function mapSubhireRow(row: Record<string, unknown>): SubhireReceipt {
+function validateDashboardPhotoDataUrl(
+  raw: unknown,
+  label: string
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (raw === undefined || raw === null || raw === '') {
+    return { ok: true, value: null };
+  }
+  const str = String(raw).trim();
+  if (!str) return { ok: true, value: null };
+  if (!DASHBOARD_PHOTO_RE.test(str)) {
+    return { ok: false, error: `${label} must be a valid PNG, JPG, or WEBP image.` };
+  }
+  if (str.length > MAX_DASHBOARD_PHOTO_LEN) {
+    return { ok: false, error: `${label} is too large after compression. Retake or choose a smaller image.` };
+  }
+  return { ok: true, value: str };
+}
+
+export function mapSubhireRow(row: Record<string, unknown>): SubhireReceipt {
+  const photoIn = row.dashboard_photo_in ? String(row.dashboard_photo_in) : null;
+  const photoOut = row.dashboard_photo_out ? String(row.dashboard_photo_out) : null;
   return {
     id: Number(row.id),
     vehicle_id: Number(row.vehicle_id),
@@ -59,6 +81,18 @@ function mapSubhireRow(row: Record<string, unknown>): SubhireReceipt {
     created_by: Number(row.created_by),
     created_by_name: row.created_by_name ? String(row.created_by_name) : undefined,
     created_at: String(row.created_at),
+    dashboard_photo_in: photoIn,
+    dashboard_photo_in_at: row.dashboard_photo_in_at ? String(row.dashboard_photo_in_at) : null,
+    has_dashboard_photo_in:
+      row.has_dashboard_photo_in !== undefined
+        ? Number(row.has_dashboard_photo_in) === 1
+        : Boolean(photoIn),
+    dashboard_photo_out: photoOut,
+    dashboard_photo_out_at: row.dashboard_photo_out_at ? String(row.dashboard_photo_out_at) : null,
+    has_dashboard_photo_out:
+      row.has_dashboard_photo_out !== undefined
+        ? Number(row.has_dashboard_photo_out) === 1
+        : Boolean(photoOut),
     reg_number: String(row.reg_number),
     make_model: String(row.make_model),
     vehicle_type: String(row.vehicle_type),
@@ -78,9 +112,37 @@ function mapSubhireRow(row: Record<string, unknown>): SubhireReceipt {
   };
 }
 
+export const SUBHIRE_LIST_SELECT = `
+  SELECT
+    sr.id, sr.vehicle_id, sr.checklist_id, sr.subhirer_name, sr.representative, sr.phone, sr.address,
+    sr.received_mileage, sr.fuel_level, sr.opening_checklist_by, sr.notes, sr.status, sr.received_at, sr.device_time,
+    sr.release_mileage, sr.release_fuel_level, sr.closing_checklist_by, sr.release_notes, sr.released_at, sr.released_by, sr.release_device_time,
+    sr.created_by, sr.created_at,
+    sr.dashboard_photo_in_at, sr.dashboard_photo_out_at,
+    CASE WHEN sr.dashboard_photo_in IS NOT NULL AND sr.dashboard_photo_in != '' THEN 1 ELSE 0 END AS has_dashboard_photo_in,
+    CASE WHEN sr.dashboard_photo_out IS NOT NULL AND sr.dashboard_photo_out != '' THEN 1 ELSE 0 END AS has_dashboard_photo_out,
+    v.reg_number, v.make_model, v.vehicle_type, v.vehicle_class,
+    v.last_known_mileage AS vehicle_current_mileage,
+    v.last_fuel_level AS vehicle_current_fuel,
+    ot.id AS open_trip_id,
+    u.full_name AS created_by_name,
+    ru.full_name AS released_by_name,
+    chk.hirer_name AS checklist_hirer_name,
+    chk.hirer_type AS checklist_hirer_type,
+    chk.status AS checklist_status
+  FROM subhire_receipts sr
+  JOIN vehicles v ON v.id = sr.vehicle_id
+  JOIN users u ON u.id = sr.created_by
+  LEFT JOIN users ru ON ru.id = sr.released_by
+  LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.status = 'OPEN'
+  LEFT JOIN checklists chk ON chk.id = sr.checklist_id AND chk.deleted_at IS NULL
+`;
+
 const SUBHIRE_SELECT = `
   SELECT
     sr.*,
+    CASE WHEN sr.dashboard_photo_in IS NOT NULL AND sr.dashboard_photo_in != '' THEN 1 ELSE 0 END AS has_dashboard_photo_in,
+    CASE WHEN sr.dashboard_photo_out IS NOT NULL AND sr.dashboard_photo_out != '' THEN 1 ELSE 0 END AS has_dashboard_photo_out,
     v.reg_number, v.make_model, v.vehicle_type, v.vehicle_class,
     v.last_known_mileage AS vehicle_current_mileage,
     v.last_fuel_level AS vehicle_current_fuel,
@@ -123,7 +185,7 @@ export function registerSubhireRoutes(
     params.push(limit);
 
     const { results } = await c.env.DB.prepare(
-      `${SUBHIRE_SELECT}
+      `${SUBHIRE_LIST_SELECT}
        ${whereSql}
        ORDER BY sr.id DESC
        LIMIT ?`
@@ -170,6 +232,11 @@ export function registerSubhireRoutes(
     const checklistBy = String(body.opening_checklist_by || '').trim();
     const notes = String(body.notes || '').trim();
     const deviceTime = body.device_time ? String(body.device_time).trim() : null;
+    const photoInCheck = validateDashboardPhotoDataUrl(body.dashboard_photo_in, 'Receiving dashboard photo');
+    if (!photoInCheck.ok) {
+      return c.json({ error: photoInCheck.error }, 400);
+    }
+    const dashboardPhotoIn = photoInCheck.value;
 
     if (subhirerName.length < 2) {
       return c.json({ error: 'Enter the Subhirer Name.' }, 400);
@@ -448,9 +515,10 @@ export function registerSubhireRoutes(
     const ins = await c.env.DB.prepare(
       `INSERT INTO subhire_receipts (
          vehicle_id, checklist_id, subhirer_name, representative, phone, address,
-         received_mileage, fuel_level, opening_checklist_by, notes, status, received_at, device_time, created_by
+         received_mileage, fuel_level, opening_checklist_by, notes, status, received_at, device_time, created_by,
+         dashboard_photo_in, dashboard_photo_in_at
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?)`
     )
       .bind(
         vehicleId,
@@ -465,7 +533,9 @@ export function registerSubhireRoutes(
         notes,
         nowIso,
         deviceTime,
-        actor.id
+        actor.id,
+        dashboardPhotoIn,
+        dashboardPhotoIn ? nowIso : null
       )
       .run();
 
@@ -571,6 +641,11 @@ export function registerSubhireRoutes(
     const closingChecklistBy = String(body.closing_checklist_by || '').trim();
     const releaseNotes = String(body.notes || '').trim();
     const deviceTime = body.device_time ? String(body.device_time).trim() : null;
+    const photoOutCheck = validateDashboardPhotoDataUrl(body.dashboard_photo_out, 'Release dashboard photo');
+    if (!photoOutCheck.ok) {
+      return c.json({ error: photoOutCheck.error }, 400);
+    }
+    const dashboardPhotoOut = photoOutCheck.value;
 
     if (!Number.isInteger(releaseMileage) || releaseMileage < 0) {
       return c.json({ error: 'Mileage out when releasing must be a whole number 0 or greater.' }, 400);
@@ -653,7 +728,9 @@ export function registerSubhireRoutes(
            release_notes = ?,
            released_at = ?,
            released_by = ?,
-           release_device_time = ?
+           release_device_time = ?,
+           dashboard_photo_out = ?,
+           dashboard_photo_out_at = ?
        WHERE id = ?`
     )
       .bind(
@@ -665,6 +742,8 @@ export function registerSubhireRoutes(
         nowIso,
         actor.id,
         deviceTime,
+        dashboardPhotoOut,
+        dashboardPhotoOut ? nowIso : null,
         receiptId
       )
       .run();

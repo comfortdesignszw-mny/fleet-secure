@@ -97,6 +97,7 @@ async function buildReportDataset(
     name: settings.company_name,
     contact_numbers: settings.contact_numbers,
     address: settings.company_address,
+    logo: settings.company_logo || '',
   };
 
   let columnDefs: ColumnDef[] = [];

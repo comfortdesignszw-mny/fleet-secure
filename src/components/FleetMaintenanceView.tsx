@@ -118,13 +118,20 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
   const canMaintain = userRole === 'FLEET_MANAGER' || userRole === 'ADMIN';
   const isAdmin = userRole === 'ADMIN';
 
+  const [initialMaintCache] = useState(() =>
+    readCachedEntry<FleetMaintenanceOverview>(CACHE_KEYS.fleetMaintenance)
+  );
+  const [initialVehCache] = useState(() =>
+    readCachedEntry<{ items: Vehicle[] }>(CACHE_KEYS.vehiclesAll)
+  );
+
   const [activeTab, setActiveTab] = useState<MaintenanceTab>('service-dues');
-  const [overview, setOverview] = useState<FleetMaintenanceOverview | null>(null);
-  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [overview, setOverview] = useState<FleetMaintenanceOverview | null>(
+    () => initialMaintCache?.data ?? null
+  );
+  const [vehicles, setVehicles] = useState<Vehicle[]>(() => initialVehCache?.data.items ?? []);
   const [vehicleFilter, setVehicleFilter] = useState<string>('');
-  const [loading, setLoading] = useState(true);
-  const [usingCache, setUsingCache] = useState(false);
-  const [cacheUpdatedAt, setCacheUpdatedAt] = useState<string | null>(null);
+  const [loading, setLoading] = useState(() => !initialMaintCache);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -201,12 +208,15 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
 
   const loadData = useCallback(
     async (silent = false) => {
-      if (!silent) {
+      const cachedMaint = readCachedEntry<FleetMaintenanceOverview>(
+        CACHE_KEYS.fleetMaintenance
+      );
+      if (!silent && !cachedMaint && !overview) {
         setLoading(true);
+      }
+      if (!silent) {
         setError(null);
       }
-      setUsingCache(false);
-      setCacheUpdatedAt(null);
       const vFilterNum = vehicleFilter ? Number(vehicleFilter) : undefined;
       try {
         const [maintRes, vehRes] = await Promise.all([
@@ -220,17 +230,12 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
         }
       } catch (err) {
         if (isLikelyNetworkError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-          const cachedMaint = readCachedEntry<FleetMaintenanceOverview>(
-            CACHE_KEYS.fleetMaintenance
-          );
           const cachedVeh = readCachedEntry<{ items: Vehicle[] }>(CACHE_KEYS.vehiclesAll);
           if (cachedMaint) {
             setOverview(cachedMaint.data);
             if (cachedVeh?.data.items) setVehicles(cachedVeh.data.items);
-            setUsingCache(true);
-            setCacheUpdatedAt(cachedMaint.updatedAt);
           } else if (!silent) {
-            setError('Offline mode — no cached fleet maintenance records saved yet.');
+            setError('No cached fleet maintenance records saved yet for offline viewing.');
           }
         } else if (!silent) {
           setError(err instanceof ApiError ? err.message : 'Could not load fleet maintenance data.');
@@ -241,7 +246,7 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
         }
       }
     },
-    [vehicleFilter]
+    [vehicleFilter, overview]
   );
 
   useEffect(() => {
@@ -650,16 +655,6 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
           <div>
             <span className="font-semibold">Read-Only Maintenance View:</span> Mechanical history, garage visits, parts requests, and service due mileages are maintained by the Fleet Manager / Supervisor and authorized by the Administrator.
           </div>
-        </div>
-      )}
-
-      {usingCache && (
-        <div
-          role="status"
-          className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900"
-        >
-          Offline mode — showing cached fleet maintenance snapshot
-          {cacheUpdatedAt ? ` (last updated ${formatHarareTime(cacheUpdatedAt)} CAT)` : ''}. Will refresh automatically when connected.
         </div>
       )}
 

@@ -16,7 +16,6 @@ import {
   Search,
   Settings2,
   Trash2,
-  WifiOff,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
@@ -103,6 +102,7 @@ export interface ChecklistReturnPrefill {
 interface ChecklistsViewProps {
   currentUser: UserPublic;
   companyName: string;
+  companyLogo?: string;
   initialPrefill?: ChecklistPrefill | null;
   onConsumePrefill?: () => void;
   initialChecklistId?: number | null;
@@ -265,6 +265,7 @@ const INPUT_TYPE_LABELS: Array<{ id: ChecklistInputType; label: string }> = [
 export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
   currentUser,
   companyName,
+  companyLogo = '',
   initialPrefill = null,
   onConsumePrefill,
   initialChecklistId = null,
@@ -287,13 +288,15 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
   const [screen, setScreen] = useState<'list' | 'create' | 'detail'>('list');
 
   // List state
-  const [checklists, setChecklists] = useState<ChecklistSummary[]>([]);
+  const [checklists, setChecklists] = useState<ChecklistSummary[]>(
+    () => readCachedEntry<ChecklistSummary[]>(CACHE_KEYS.checklistsAll)?.data ?? []
+  );
   const [statusFilter, setStatusFilter] = useState<'' | 'out' | 'completed'>('');
   const [searchInput, setSearchInput] = useState('');
   const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [usingCache, setUsingCache] = useState(false);
-  const [cacheUpdatedAt, setCacheUpdatedAt] = useState<string | null>(null);
+  const [loading, setLoading] = useState(
+    () => !readCachedEntry<ChecklistSummary[]>(CACHE_KEYS.checklistsAll)
+  );
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -434,10 +437,23 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
   }, []);
 
   const fetchChecklists = useCallback(async () => {
-    setLoading(true);
+    const cached = readCachedEntry<ChecklistSummary[]>(CACHE_KEYS.checklistsAll);
+    if (cached) {
+      const needle = query.trim().toLowerCase();
+      const filtered = cached.data.filter((c) => {
+        if (statusFilter && c.status !== statusFilter) return false;
+        if (needle) {
+          const hay = `${c.reg_number} ${c.hirer_name} ${c.hire_date} ${c.car_model}`.toLowerCase();
+          if (!hay.includes(needle)) return false;
+        }
+        return true;
+      });
+      setChecklists(filtered);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError(null);
-    setUsingCache(false);
-    setCacheUpdatedAt(null);
     try {
       const res = await api.listChecklists({
         status: statusFilter,
@@ -450,24 +466,10 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
       }
     } catch (err) {
       if (isLikelyNetworkError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-        const cached = readCachedEntry<ChecklistSummary[]>(CACHE_KEYS.checklistsAll);
-        if (cached) {
-          const needle = query.trim().toLowerCase();
-          const filtered = cached.data.filter((c) => {
-            if (statusFilter && c.status !== statusFilter) return false;
-            if (needle) {
-              const hay = `${c.reg_number} ${c.hirer_name} ${c.hire_date} ${c.car_model}`.toLowerCase();
-              if (!hay.includes(needle)) return false;
-            }
-            return true;
-          });
-          setChecklists(filtered);
-          setUsingCache(true);
-          setCacheUpdatedAt(cached.updatedAt);
-        } else {
-          setError('Offline mode — no cached checklists available yet.');
+        if (!cached) {
+          setError('No cached checklists available yet.');
         }
-      } else {
+      } else if (!cached) {
         setError(err instanceof ApiError ? err.message : 'Failed to load checklists.');
       }
     } finally {
@@ -2793,17 +2795,27 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
             {/* Printable Header */}
             <div className="rounded-2xl border border-blue-200 bg-white p-4 sm:p-5 print:p-2.5 print:rounded-lg space-y-3 print:space-y-2">
               <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between border-b border-blue-100 pb-3 print:pb-1.5">
-                <div>
-                  <div className="text-xs print:text-[10px] font-semibold uppercase tracking-wide text-cyan-800">
-                    {companyName} · Digital Vehicle Checklist #{detail.id}
-                  </div>
-                  <h1 className="mt-0.5 font-display text-xl sm:text-2xl print:text-base font-bold text-blue-950">
-                    {detail.reg_number} — {detail.car_model}
-                  </h1>
-                  <div className="mt-0.5 text-xs print:text-[10px] text-slate-600">
-                    {detail.vehicle_type}
-                    {detail.colour ? ` · ${detail.colour}` : ''}
-                    {detail.trip_id ? ` · Linked Trip #${detail.trip_id}` : ''}
+                <div className="flex items-start gap-3">
+                  {companyLogo && (
+                    <img
+                      src={companyLogo}
+                      alt={`${companyName} logo`}
+                      referrerPolicy="no-referrer"
+                      className="h-11 w-11 print:h-8 print:w-8 rounded-lg border border-blue-100 bg-white object-contain p-0.5 shrink-0"
+                    />
+                  )}
+                  <div>
+                    <div className="text-xs print:text-[10px] font-semibold uppercase tracking-wide text-cyan-800">
+                      {companyName} · Digital Vehicle Checklist #{detail.id}
+                    </div>
+                    <h1 className="mt-0.5 font-display text-xl sm:text-2xl print:text-base font-bold text-blue-950">
+                      {detail.reg_number} — {detail.car_model}
+                    </h1>
+                    <div className="mt-0.5 text-xs print:text-[10px] text-slate-600">
+                      {detail.vehicle_type}
+                      {detail.colour ? ` · ${detail.colour}` : ''}
+                      {detail.trip_id ? ` · Linked Trip #${detail.trip_id}` : ''}
+                    </div>
                   </div>
                 </div>
                 <div className="flex flex-col sm:items-end gap-1.5">
@@ -3227,16 +3239,6 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
           </button>
         </div>
       </div>
-
-      {usingCache && (
-        <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900 flex items-center gap-2.5">
-          <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>
-            Offline mode — showing cached checklists
-            {cacheUpdatedAt ? ` (last updated ${formatHarareTime(cacheUpdatedAt)} CAT)` : ''}. New slips and returns save locally and sync on reconnect.
-          </span>
-        </div>
-      )}
 
       {notice && (
         <div role="status" className="rounded-xl border border-cyan-300 bg-cyan-50 p-4 text-sm font-medium text-cyan-900">

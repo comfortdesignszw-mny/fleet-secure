@@ -26,8 +26,13 @@ import {
 } from '../shared/types';
 
 export const AuditLogView: React.FC = () => {
-  const [items, setItems] = useState<AuditLogEntry[]>([]);
-  const [total, setTotal] = useState(0);
+  const [initialCache] = useState(() =>
+    readCachedEntry<CachedAuditPayload>(CACHE_KEYS.auditLogs)
+  );
+  const [items, setItems] = useState<AuditLogEntry[]>(
+    () => initialCache?.data.items.slice(0, 20) ?? []
+  );
+  const [total, setTotal] = useState(() => initialCache?.data.total ?? 0);
   const [page, setPage] = useState(1);
   const limit = 20;
 
@@ -35,9 +40,7 @@ export const AuditLogView: React.FC = () => {
   const [searchInput, setSearchInput] = useState('');
   const [entityFilter, setEntityFilter] = useState('');
 
-  const [loading, setLoading] = useState(true);
-  const [usingCache, setUsingCache] = useState(false);
-  const [cacheUpdatedAt, setCacheUpdatedAt] = useState<string | null>(null);
+  const [loading, setLoading] = useState(() => !initialCache);
   const [error, setError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<number | null>(null);
 
@@ -74,10 +77,11 @@ export const AuditLogView: React.FC = () => {
   );
 
   const fetchLogs = useCallback(async () => {
-    setLoading(true);
+    const cached = readCachedEntry<CachedAuditPayload>(CACHE_KEYS.auditLogs);
+    if (!cached && items.length === 0) {
+      setLoading(true);
+    }
     setError(null);
-    setUsingCache(false);
-    setCacheUpdatedAt(null);
     try {
       const data = await api.listAuditLog({
         q: query,
@@ -95,15 +99,12 @@ export const AuditLogView: React.FC = () => {
       }
     } catch (err) {
       if (isLikelyNetworkError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-        const cached = readCachedEntry<CachedAuditPayload>(CACHE_KEYS.auditLogs);
         if (cached) {
           const applied = applyOfflineAuditFilters(cached.data.items);
           setItems(applied.paged);
           setTotal(applied.total);
-          setUsingCache(true);
-          setCacheUpdatedAt(cached.updatedAt);
         } else {
-          setError('Offline mode — no cached audit log entries saved yet.');
+          setError('No cached audit log entries saved yet for offline viewing.');
         }
       } else {
         setError(err instanceof ApiError ? err.message : 'Could not load audit records.');
@@ -111,7 +112,7 @@ export const AuditLogView: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [query, entityFilter, page, applyOfflineAuditFilters]);
+  }, [query, entityFilter, page, applyOfflineAuditFilters, items.length]);
 
   useEffect(() => {
     fetchLogs();
@@ -205,16 +206,6 @@ export const AuditLogView: React.FC = () => {
               <div className="mt-1 font-medium">{verifyResult.reason}</div>
             )}
           </div>
-        </div>
-      )}
-
-      {usingCache && (
-        <div
-          role="status"
-          className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900"
-        >
-          Offline mode — showing cached audit log snapshot
-          {cacheUpdatedAt ? ` (last updated ${formatHarareTime(cacheUpdatedAt)} CAT)` : ''}. Will sync &amp; refresh instantly on active connection.
         </div>
       )}
 

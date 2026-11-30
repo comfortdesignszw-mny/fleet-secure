@@ -22,7 +22,6 @@ import {
 } from '../lib/offlineCache';
 import { OFFLINE_SYNCED_EVENT, isLikelyNetworkError } from '../lib/offlineQueue';
 import {
-  formatHarareTime,
   type ExportFormat,
   type ReportPreviewData,
   type ReportType,
@@ -109,10 +108,22 @@ export const ReportsView: React.FC = () => {
   const [reportType, setReportType] = useState<ReportType>('all_trips');
   const [fromDate, setFromDate] = useState(monthStartStr);
   const [toDate, setToDate] = useState(todayStr);
-  const [preview, setPreview] = useState<ReportPreviewData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [usingCache, setUsingCache] = useState(false);
-  const [cacheUpdatedAt, setCacheUpdatedAt] = useState<string | null>(null);
+  const [preview, setPreview] = useState<ReportPreviewData | null>(
+    () =>
+      readCachedEntry<ReportPreviewData>(
+        CACHE_KEYS.reportPreview('all_trips', monthStartStr, todayStr)
+      )?.data ??
+      readCachedEntry<ReportPreviewData>(CACHE_KEYS.reportDefault('all_trips'))?.data ??
+      null
+  );
+  const [loading, setLoading] = useState(
+    () =>
+      !(
+        readCachedEntry<ReportPreviewData>(
+          CACHE_KEYS.reportPreview('all_trips', monthStartStr, todayStr)
+        ) ?? readCachedEntry<ReportPreviewData>(CACHE_KEYS.reportDefault('all_trips'))
+      )
+  );
   const [downloading, setDownloading] = useState<ExportFormat | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -120,12 +131,19 @@ export const ReportsView: React.FC = () => {
   const selectedMeta = REPORT_OPTIONS.find((r) => r.type === reportType)!;
 
   const loadPreview = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    setUsingCache(false);
-    setCacheUpdatedAt(null);
     const fromParam = selectedMeta.usesDateRange ? fromDate : '';
     const toParam = selectedMeta.usesDateRange ? toDate : '';
+    const cached =
+      readCachedEntry<ReportPreviewData>(
+        CACHE_KEYS.reportPreview(reportType, fromParam, toParam)
+      ) ?? readCachedEntry<ReportPreviewData>(CACHE_KEYS.reportDefault(reportType));
+    if (cached) {
+      setPreview(cached.data);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+    setError(null);
     try {
       const data = await api.getReportPreview({
         type: reportType,
@@ -142,19 +160,13 @@ export const ReportsView: React.FC = () => {
       }
     } catch (err) {
       if (isLikelyNetworkError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-        const cached =
-          readCachedEntry<ReportPreviewData>(
-            CACHE_KEYS.reportPreview(reportType, fromParam, toParam)
-          ) ?? readCachedEntry<ReportPreviewData>(CACHE_KEYS.reportDefault(reportType));
         if (cached) {
           setPreview(cached.data);
-          setUsingCache(true);
-          setCacheUpdatedAt(cached.updatedAt);
         } else {
           setPreview(null);
-          setError('Offline mode — this report snapshot has not been cached yet.');
+          setError('This report snapshot has not been cached yet.');
         }
-      } else {
+      } else if (!cached) {
         setError(err instanceof ApiError ? err.message : 'Could not load report preview.');
       }
     } finally {
@@ -413,21 +425,21 @@ export const ReportsView: React.FC = () => {
             )}
           </div>
           {preview && (
-            <div className="text-xs text-slate-500">
-              Header: {preview.company.name} · {preview.company.contact_numbers}
+            <div className="flex items-center gap-2 text-xs text-slate-600">
+              {preview.company.logo && (
+                <img
+                  src={preview.company.logo}
+                  alt={`${preview.company.name} logo`}
+                  referrerPolicy="no-referrer"
+                  className="h-7 w-7 rounded-md border border-blue-200 bg-white object-contain p-0.5 shrink-0"
+                />
+              )}
+              <span>
+                Header: {preview.company.name} · {preview.company.contact_numbers}
+              </span>
             </div>
           )}
         </div>
-
-        {usingCache && (
-          <div
-            role="status"
-            className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900"
-          >
-            Offline mode — showing cached report preview
-            {cacheUpdatedAt ? ` (last updated ${formatHarareTime(cacheUpdatedAt)} CAT)` : ''}. CSV, JSON, and Markdown exports work offline; live server data refreshes on reconnect.
-          </div>
-        )}
 
         {error && (
           <div

@@ -112,6 +112,32 @@ function canSupervisorPickCondition(
   return true;
 }
 
+function readInitialVehiclesState(): { items: Vehicle[]; total: number; hydrated: boolean } {
+  const cachedV2 = readCachedEntry<CachedVehiclesPayload>(CACHE_KEYS.vehiclesAll);
+  if (cachedV2) {
+    const active = cachedV2.data.items.filter((v) => v.active);
+    return {
+      items: active.slice(0, 25),
+      total: active.length,
+      hydrated: true,
+    };
+  }
+  try {
+    const legacy = localStorage.getItem(LEGACY_CACHE_KEY);
+    if (legacy) {
+      const parsed = JSON.parse(legacy) as Vehicle[];
+      return {
+        items: parsed.slice(0, 25),
+        total: parsed.length,
+        hydrated: true,
+      };
+    }
+  } catch {
+    // Ignore cache parse error
+  }
+  return { items: [], total: 0, hydrated: false };
+}
+
 export const VehiclesView: React.FC<VehiclesViewProps> = ({
   userRole,
   initialVehicleId = null,
@@ -123,9 +149,10 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
     userRole === 'SUPERVISOR' || userRole === 'FLEET_MANAGER' || userRole === 'ADMIN';
   const canAuthorizeGrounded = userRole === 'FLEET_MANAGER' || userRole === 'ADMIN';
   const canMaintain = userRole === 'FLEET_MANAGER' || userRole === 'ADMIN';
+  const [initialCache] = useState(() => readInitialVehiclesState());
 
-  const [items, setItems] = useState<Vehicle[]>([]);
-  const [total, setTotal] = useState(0);
+  const [items, setItems] = useState<Vehicle[]>(() => initialCache.items);
+  const [total, setTotal] = useState(() => initialCache.total);
   const [page, setPage] = useState(1);
   const limit = 25;
 
@@ -136,9 +163,7 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
   const [classFilter, setClassFilter] = useState('');
   const [includeInactive, setIncludeInactive] = useState(false);
 
-  const [loading, setLoading] = useState(true);
-  const [usingCache, setUsingCache] = useState(false);
-  const [cacheUpdatedAt, setCacheUpdatedAt] = useState<string | null>(null);
+  const [loading, setLoading] = useState(() => !initialCache.hydrated);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -213,10 +238,11 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
   );
 
   const fetchVehicles = useCallback(async () => {
-    setLoading(true);
+    const cachedV2 = readCachedEntry<CachedVehiclesPayload>(CACHE_KEYS.vehiclesAll);
+    if (!cachedV2 && items.length === 0) {
+      setLoading(true);
+    }
     setError(null);
-    setUsingCache(false);
-    setCacheUpdatedAt(null);
     try {
       const res = await api.listVehicles({
         q: query,
@@ -231,10 +257,9 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
       setTotal(res.total);
 
       if (!query && !statusFilter && !conditionFilter && !classFilter && page === 1) {
-        const existingCache = readCachedEntry<CachedVehiclesPayload>(CACHE_KEYS.vehiclesAll);
         const existingInactive =
-          !includeInactive && existingCache
-            ? existingCache.data.items.filter((v) => !v.active)
+          !includeInactive && cachedV2
+            ? cachedV2.data.items.filter((v) => !v.active)
             : [];
         const merged = [
           ...res.items,
@@ -252,9 +277,7 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
       }
     } catch (err) {
       if (isLikelyNetworkError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-        const cachedV2 = readCachedEntry<CachedVehiclesPayload>(CACHE_KEYS.vehiclesAll);
         let rawList: Vehicle[] | null = cachedV2?.data.items ?? null;
-        const updatedAt = cachedV2?.updatedAt ?? null;
         if (!rawList) {
           try {
             const legacy = localStorage.getItem(LEGACY_CACHE_KEY);
@@ -267,10 +290,8 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
           const applied = applyOfflineVehicleFilters(rawList);
           setItems(applied.paged);
           setTotal(applied.total);
-          setUsingCache(true);
-          setCacheUpdatedAt(updatedAt);
         } else {
-          setError('Offline mode — no cached vehicle list saved yet.');
+          setError('No cached vehicle list saved yet for offline viewing.');
         }
       } else {
         setError(err instanceof ApiError ? err.message : 'Could not load vehicles.');
@@ -286,14 +307,22 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
     includeInactive,
     page,
     applyOfflineVehicleFilters,
+    items.length,
   ]);
 
   const loadVehicleDetail = useCallback(async (id: number) => {
     setSelectedId(id);
-    setDetailLoading(true);
+    const cachedDetail = readCachedEntry<CachedVehicleDetail>(CACHE_KEYS.vehicleDetail(id));
+    if (cachedDetail) {
+      setDetailVehicle(cachedDetail.data.vehicle);
+      setDetailTrips(cachedDetail.data.trips);
+      setConditionHistory(cachedDetail.data.conditionHistory);
+      setDetailChecklists(cachedDetail.data.checklists ?? []);
+      setDetailLoading(false);
+    } else {
+      setDetailLoading(true);
+    }
     setError(null);
-    setUsingCache(false);
-    setCacheUpdatedAt(null);
     try {
       const res = await api.getVehicle(id);
       setDetailVehicle(res.vehicle);
@@ -308,14 +337,11 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
       });
     } catch (err) {
       if (isLikelyNetworkError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-        const cachedDetail = readCachedEntry<CachedVehicleDetail>(CACHE_KEYS.vehicleDetail(id));
         if (cachedDetail) {
           setDetailVehicle(cachedDetail.data.vehicle);
           setDetailTrips(cachedDetail.data.trips);
           setConditionHistory(cachedDetail.data.conditionHistory);
           setDetailChecklists(cachedDetail.data.checklists ?? []);
-          setUsingCache(true);
-          setCacheUpdatedAt(cachedDetail.updatedAt);
         } else {
           const cachedAll = readCachedEntry<CachedVehiclesPayload>(CACHE_KEYS.vehiclesAll);
           const listMatch = cachedAll?.data.items.find((v) => v.id === id);
@@ -324,10 +350,8 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
             setDetailTrips([]);
             setConditionHistory([]);
             setDetailChecklists([]);
-            setUsingCache(true);
-            setCacheUpdatedAt(cachedAll?.updatedAt ?? null);
           } else {
-            setError('You are offline and this vehicle’s details have not been cached yet.');
+            setError('This vehicle’s details have not been cached locally yet.');
           }
         }
       } else {
@@ -638,15 +662,6 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
           </div>
         </div>
 
-        {usingCache && (
-          <div
-            role="status"
-            className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900"
-          >
-            Offline mode — showing cached vehicle details
-            {cacheUpdatedAt ? ` (last updated ${formatHarareTime(cacheUpdatedAt)} CAT)` : ''}. Will refresh automatically when connected.
-          </div>
-        )}
         {notice && (
           <div
             role="status"
@@ -919,16 +934,6 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
           </button>
         )}
       </div>
-
-      {usingCache && (
-        <div
-          role="status"
-          className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900"
-        >
-          Offline mode — showing cached vehicles database
-          {cacheUpdatedAt ? ` (last updated ${formatHarareTime(cacheUpdatedAt)} CAT)` : ''}. Ready to refresh instantly on active connection.
-        </div>
-      )}
 
       {notice && (
         <div

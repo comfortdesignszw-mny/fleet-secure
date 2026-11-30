@@ -9,7 +9,6 @@ import {
   RefreshCw,
   Volume2,
   VolumeX,
-  WifiOff,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import {
@@ -57,17 +56,19 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   onOpenMaintenance,
   onUnreadCountChanged,
 }) => {
-  const [items, setItems] = useState<NotificationRecord[]>([]);
-  const [total, setTotal] = useState(0);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [initialCache] = useState(() =>
+    readCachedEntry<CachedNotificationsPayload>(CACHE_KEYS.notifications)
+  );
+  const [items, setItems] = useState<NotificationRecord[]>(() => initialCache?.data.items ?? []);
+  const [total, setTotal] = useState(() => initialCache?.data.total ?? 0);
+  const [unreadCount, setUnreadCount] = useState(() => initialCache?.data.unreadCount ?? 0);
   const [filterUnread, setFilterUnread] = useState(false);
   const [filterHigh, setFilterHigh] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialCache);
   const [checkingOverdue, setCheckingOverdue] = useState(false);
   const [markingAll, setMarkingAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [offlineUpdatedAt, setOfflineUpdatedAt] = useState<string | null>(null);
   const [pushPrefs, setPushPrefsState] = useState<PushPreferences>(() => getPushPreferences());
   const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
     getNotificationPermissionState()
@@ -84,7 +85,10 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   }, []);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    const cached = readCachedEntry<CachedNotificationsPayload>(CACHE_KEYS.notifications);
+    if (!cached && items.length === 0) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const res = await api.listNotifications({
@@ -95,7 +99,6 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       setItems(res.items);
       setTotal(res.total);
       setUnreadCount(res.unreadCount);
-      setOfflineUpdatedAt(null);
       onUnreadCountChanged?.(res.unreadCount);
 
       if (!filterUnread && !filterHigh) {
@@ -111,7 +114,6 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         (typeof navigator !== 'undefined' && navigator.onLine === false) ||
         isLikelyNetworkError(err);
       if (offline) {
-        const cached = readCachedEntry<CachedNotificationsPayload>(CACHE_KEYS.notifications);
         if (cached) {
           const allCached = cached.data.items;
           const unreadCached = allCached.filter((n) => !n.read_at).length;
@@ -124,7 +126,6 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
           setTotal(filtered.length);
           setUnreadCount(unreadCached);
           onUnreadCountChanged?.(unreadCached);
-          setOfflineUpdatedAt(cached.updatedAt);
           setError(null);
           return;
         }
@@ -133,7 +134,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [filterUnread, filterHigh, onUnreadCountChanged]);
+  }, [filterUnread, filterHigh, onUnreadCountChanged, items.length]);
 
   useEffect(() => {
     void load();
@@ -405,19 +406,6 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
           {total} {total === 1 ? 'alert' : 'alerts'}
         </span>
       </div>
-
-      {offlineUpdatedAt && (
-        <div
-          role="status"
-          className="flex items-center gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-950"
-        >
-          <WifiOff className="h-4 w-4 text-amber-700 shrink-0" aria-hidden="true" />
-          <span>
-            Offline mode — showing cached notifications (last updated{' '}
-            {formatHarareTime(offlineUpdatedAt)}). Will refresh instantly when connected.
-          </span>
-        </div>
-      )}
 
       {error && (
         <div

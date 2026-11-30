@@ -20,7 +20,13 @@ import {
   Zap,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import { ONLINE_RECONNECTED_EVENT } from '../lib/offlineCache';
+import {
+  CACHE_KEYS,
+  ONLINE_RECONNECTED_EVENT,
+  readCachedEntry,
+  type CachedDriversPayload,
+  type CachedVehiclesPayload,
+} from '../lib/offlineCache';
 import {
   OFFLINE_SYNCED_EVENT,
   enqueueOfflineEntry,
@@ -41,6 +47,7 @@ import {
   type FuelLevel,
   type NewDriverInput,
   type NewVehicleInput,
+  type PlateScanResult,
   type TripFlag,
   type TripSummary,
   type TripType,
@@ -49,9 +56,11 @@ import {
   type VehicleCondition,
 } from '../shared/types';
 import type { ChecklistPrefill } from './ChecklistsView';
+import { DashboardPhotoCapture } from './DashboardPhotoCapture';
 import { DocumentUploadField } from './DocumentUploadField';
 import { FuelGaugePicker } from './FuelGaugePicker';
 import { LinkChecklistModal } from './LinkChecklistModal';
+import { PlateScannerCard } from './PlateScannerCard';
 
 interface LinkedChecklistBadge {
   id: number;
@@ -123,6 +132,32 @@ const ROADWORTHY_CONDITIONS = VEHICLE_CONDITIONS.filter(
   (c) => c !== 'Accident' && c !== 'Grounded'
 );
 
+function readInitialBookableCache(): { vehicles: Vehicle[]; drivers: Driver[]; hydrated: boolean } {
+  try {
+    const rawV = localStorage.getItem('fleet_secure_cache_bookable_vehicles');
+    const rawD = localStorage.getItem('fleet_secure_cache_bookable_drivers');
+    if (rawV && rawD) {
+      return {
+        vehicles: JSON.parse(rawV) as Vehicle[],
+        drivers: JSON.parse(rawD) as Driver[],
+        hydrated: true,
+      };
+    }
+    const cachedV = readCachedEntry<CachedVehiclesPayload>(CACHE_KEYS.vehiclesAll);
+    const cachedD = readCachedEntry<CachedDriversPayload>(CACHE_KEYS.driversAll);
+    if (cachedV && cachedD) {
+      return {
+        vehicles: cachedV.data.items.filter((v) => v.active),
+        drivers: cachedD.data.items.filter((d) => d.active),
+        hydrated: true,
+      };
+    }
+  } catch {
+    // Ignore cache parse error
+  }
+  return { vehicles: [], drivers: [], hydrated: false };
+}
+
 export const TripOutForm: React.FC<TripOutFormProps> = ({
   tripType,
   user,
@@ -135,10 +170,11 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
 }) => {
   const draftKey = `fleet_secure_draft_out_${tripType}`;
   const [initialDraft] = useState<Partial<OutDraft>>(() => readInitialOutDraft(draftKey));
+  const [initialLists] = useState(() => readInitialBookableCache());
 
-  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
-  const [drivers, setDrivers] = useState<Driver[]>([]);
-  const [loadingLists, setLoadingLists] = useState(true);
+  const [vehicles, setVehicles] = useState<Vehicle[]>(() => initialLists.vehicles);
+  const [drivers, setDrivers] = useState<Driver[]>(() => initialLists.drivers);
+  const [loadingLists, setLoadingLists] = useState(() => !initialLists.hydrated);
 
   const [showGuide, setShowGuide] = useState(false);
   const [vehicleSearch, setVehicleSearch] = useState('');
@@ -200,6 +236,7 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
   const [linkedNotice, setLinkedNotice] = useState<string | null>(null);
   const [showLinkChecklistModal, setShowLinkChecklistModal] = useState(false);
   const [notes, setNotes] = useState(() => initialDraft.notes || '');
+  const [dashboardPhotoOut, setDashboardPhotoOut] = useState<string | null>(null);
 
   const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -373,7 +410,7 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
         });
     };
 
-    loadLists(true);
+    loadLists(!initialLists.hydrated);
     const onRefresh = () => loadLists(false);
     window.addEventListener(ONLINE_RECONNECTED_EVENT, onRefresh);
     window.addEventListener(OFFLINE_SYNCED_EVENT, onRefresh);
@@ -382,7 +419,7 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
       window.removeEventListener(ONLINE_RECONNECTED_EVENT, onRefresh);
       window.removeEventListener(OFFLINE_SYNCED_EVENT, onRefresh);
     };
-  }, []);
+  }, [initialLists.hydrated]);
 
   const selectedVehicle = useMemo(
     () => vehicles.find((v) => String(v.id) === vehicleId) || null,
@@ -810,6 +847,7 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
           ? linkedChecklist.id
           : null,
       notes: notes.trim(),
+      dashboard_photo_out: dashboardPhotoOut,
       device_time: deviceTime,
     };
 
@@ -960,6 +998,19 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
               <dt className="text-slate-500">Fuel when leaving</dt>
               <dd className="font-mono font-bold text-cyan-700">{fuelOut}</dd>
             </div>
+            {dashboardPhotoOut && (
+              <div className="py-3 flex items-center justify-between gap-4">
+                <dt className="text-slate-500">Dashboard photo</dt>
+                <dd className="flex items-center gap-2">
+                  <img
+                    src={dashboardPhotoOut}
+                    alt="Dashboard evidence"
+                    className="h-12 w-16 rounded-lg border border-blue-200 object-cover"
+                  />
+                  <span className="text-xs font-medium text-emerald-700">Attached</span>
+                </dd>
+              </div>
+            )}
             {tripType === 'HIRE' && (
               <>
                 <div className="py-3 flex justify-between gap-4">
@@ -1180,6 +1231,45 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
           </div>
         ) : (
           <>
+            <PlateScannerCard
+              mode={tripType === 'HIRE' ? 'HIRE_OUT' : 'ERRAND_OUT'}
+              onMatchedVehicle={(res: PlateScanResult) => {
+                const mv = res.matched_vehicle;
+                if (!mv) return;
+                setVehicles((prev) => (prev.some((v) => v.id === mv.id) ? prev : [mv, ...prev]));
+                if (
+                  mv.derived_status !== 'Available' ||
+                  mv.condition === 'Accident' ||
+                  mv.condition === 'Grounded'
+                ) {
+                  setError(
+                    `Matched vehicle ${mv.reg_number} is currently unavailable (${
+                      mv.derived_status !== 'Available' ? mv.derived_status : mv.condition
+                    }).`
+                  );
+                  return;
+                }
+                setPendingVehicle(null);
+                setShowNewVehicleForm(false);
+                setVehicleId(String(mv.id));
+                setMileageOut(String(mv.last_known_mileage));
+                setError(null);
+              }}
+              onNewVehicleChoice={(plate, saveToDirectory) => {
+                setVehicleId('');
+                setPendingVehicle(null);
+                setNewVehicleErr(null);
+                setNewVehicleReg(plate.toUpperCase());
+                setNewVehicleType('Sedan');
+                setNewVehicleMakeModel('');
+                setNewVehicleCondition('Good');
+                setNewVehicleMileage(mileageOut || '0');
+                setNewVehicleSaveToDir(saveToDirectory);
+                setShowNewVehicleForm(true);
+                setError(null);
+              }}
+            />
+
             {/* Driver directory picker + inline "+ New Driver" */}
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1957,6 +2047,13 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
               label="Fuel when leaving"
               value={fuelOut}
               onChange={(lvl) => setFuelOut(lvl)}
+            />
+
+            {/* Dashboard Odometer & Fuel Photo Evidence */}
+            <DashboardPhotoCapture
+              label="Dashboard photo when leaving (mileage & fuel)"
+              value={dashboardPhotoOut}
+              onChange={setDashboardPhotoOut}
             />
 
             {/* Hire duration & expected return date (just after Fuel Out) */}

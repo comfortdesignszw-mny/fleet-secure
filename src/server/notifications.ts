@@ -474,6 +474,92 @@ export async function checkAndNotifyVehicleServiceDues(
   }
 }
 
+/**
+ * Automatically deletes stored dashboard odometer/fuel photos older than `retentionDays` (default 90 days)
+ * to free database storage while preserving all numeric odometer/fuel readings and trip/subhire records.
+ */
+export async function purgeExpiredDashboardPhotos(
+  db: D1DatabaseLike,
+  retentionDays = 90,
+  cutoffOverrideIso?: string
+): Promise<{ purgedOut: number; purgedIn: number; purgedSubhireIn: number; purgedSubhireOut: number; totalPurged: number }> {
+  const cutoffIso =
+    cutoffOverrideIso ?? new Date(Date.now() - retentionDays * 86_400_000).toISOString();
+
+  try {
+    const resOut = await db
+      .prepare(
+        `UPDATE trip_out
+         SET dashboard_photo_out = NULL, dashboard_photo_out_at = NULL
+         WHERE dashboard_photo_out IS NOT NULL
+           AND COALESCE(dashboard_photo_out_at, out_at) < ?`
+      )
+      .bind(cutoffIso)
+      .run();
+
+    const resIn = await db
+      .prepare(
+        `UPDATE trip_in
+         SET dashboard_photo_in = NULL, dashboard_photo_in_at = NULL
+         WHERE dashboard_photo_in IS NOT NULL
+           AND COALESCE(dashboard_photo_in_at, in_at) < ?`
+      )
+      .bind(cutoffIso)
+      .run();
+
+    const resSubIn = await db
+      .prepare(
+        `UPDATE subhire_receipts
+         SET dashboard_photo_in = NULL, dashboard_photo_in_at = NULL
+         WHERE dashboard_photo_in IS NOT NULL
+           AND COALESCE(dashboard_photo_in_at, received_at) < ?`
+      )
+      .bind(cutoffIso)
+      .run();
+
+    const resSubOut = await db
+      .prepare(
+        `UPDATE subhire_receipts
+         SET dashboard_photo_out = NULL, dashboard_photo_out_at = NULL
+         WHERE dashboard_photo_out IS NOT NULL
+           AND COALESCE(dashboard_photo_out_at, released_at) < ?`
+      )
+      .bind(cutoffIso)
+      .run();
+
+    const purgedOut = Number(resOut.meta?.changes ?? 0);
+    const purgedIn = Number(resIn.meta?.changes ?? 0);
+    const purgedSubhireIn = Number(resSubIn.meta?.changes ?? 0);
+    const purgedSubhireOut = Number(resSubOut.meta?.changes ?? 0);
+    const totalPurged = purgedOut + purgedIn + purgedSubhireIn + purgedSubhireOut;
+
+    if (totalPurged > 0) {
+      await recordAudit(db, {
+        userId: null,
+        username: 'system',
+        userRole: 'SYSTEM',
+        action: 'DASHBOARD_PHOTOS_RETENTION_PURGE',
+        entity: 'system',
+        entityId: 'retention',
+        newValue: {
+          retention_days: retentionDays,
+          cutoff_iso: cutoffIso,
+          purged_trip_out: purgedOut,
+          purged_trip_in: purgedIn,
+          purged_subhire_in: purgedSubhireIn,
+          purged_subhire_out: purgedSubhireOut,
+          total_purged: totalPurged,
+        },
+      });
+    }
+
+    return { purgedOut, purgedIn, purgedSubhireIn, purgedSubhireOut, totalPurged };
+  } catch (err) {
+    console.error('Dashboard photo retention purge failed:', err);
+    return { purgedOut: 0, purgedIn: 0, purgedSubhireIn: 0, purgedSubhireOut: 0, totalPurged: 0 };
+  }
+}
+
 function mapNotificationRow(row: Record<string, unknown>): NotificationRecord {
   return {
     id: Number(row.id),

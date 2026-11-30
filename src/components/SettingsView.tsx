@@ -3,20 +3,22 @@ import {
   ArrowLeft,
   Bell,
   BellRing,
+  ImagePlus,
   KeyRound,
   Plus,
   Search,
   ShieldAlert,
   Trash2,
+  Upload,
   UserCheck,
   UserX,
   Volume2,
   VolumeX,
-  WifiOff,
   X,
 } from 'lucide-react';
 import { en } from '../i18n/en';
 import { api, ApiError, getCachedSettings } from '../lib/api';
+import { compressCompanyLogo } from '../lib/imageCompression';
 import {
   CACHE_KEYS,
   ONLINE_RECONNECTED_EVENT,
@@ -101,33 +103,60 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [testingPush, setTestingPush] = useState(false);
   const [pushTestNotice, setPushTestNotice] = useState<string | null>(null);
 
-  // Settings state
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
-  const [loadingSettings, setLoadingSettings] = useState(true);
+  // Settings state (cache-first synchronous hydration)
+  const [settings, setSettings] = useState<AppSettings>(
+    () =>
+      readCachedEntry<AppSettings>('settings_general')?.data ??
+      getCachedSettings() ??
+      DEFAULT_SETTINGS
+  );
+  const [loadingSettings, setLoadingSettings] = useState(
+    () =>
+      !(
+        readCachedEntry<AppSettings>('settings_general')?.data ?? getCachedSettings()
+      )
+  );
   const [savingSettings, setSavingSettings] = useState(false);
+  const [logoProcessing, setLogoProcessing] = useState(false);
   const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
   const [settingsErr, setSettingsErr] = useState<string | null>(null);
-  const [settingsOfflineUpdatedAt, setSettingsOfflineUpdatedAt] = useState<string | null>(null);
 
-  // Users state
-  const [users, setUsers] = useState<UserPublic[]>([]);
+  // Users state (cache-first synchronous hydration)
+  const [users, setUsers] = useState<UserPublic[]>(
+    () => readCachedEntry<CachedUsersPayload>(CACHE_KEYS.staffUsers)?.data.items ?? []
+  );
   const [userQuery, setUserQuery] = useState('');
-  const [loadingUsers, setLoadingUsers] = useState(true);
+  const [loadingUsers, setLoadingUsers] = useState(
+    () => !readCachedEntry<CachedUsersPayload>(CACHE_KEYS.staffUsers)
+  );
   const [usersErr, setUsersErr] = useState<string | null>(null);
   const [usersMsg, setUsersMsg] = useState<string | null>(null);
-  const [usersOfflineUpdatedAt, setUsersOfflineUpdatedAt] = useState<string | null>(null);
 
-  // Notification recipients state
-  const [recipients, setRecipients] = useState<NotificationRecipient[]>([]);
+  // Notification recipients state (cache-first synchronous hydration)
+  const [recipients, setRecipients] = useState<NotificationRecipient[]>(
+    () =>
+      readCachedEntry<CachedRecipientsPayload>(CACHE_KEYS.notificationRecipients)?.data.items ?? []
+  );
   const [managers, setManagers] = useState<
     Array<{ id: number; username: string; full_name: string; role: Role }>
-  >([]);
-  const [emailConfigured, setEmailConfigured] = useState(false);
+  >(
+    () =>
+      readCachedEntry<CachedRecipientsPayload>(CACHE_KEYS.notificationRecipients)?.data.managers ??
+      []
+  );
+  const [emailConfigured, setEmailConfigured] = useState<boolean>(
+    () =>
+      readCachedEntry<CachedRecipientsPayload>(CACHE_KEYS.notificationRecipients)?.data
+        .emailConfigured ?? false
+  );
   const [loadingRecipients, setLoadingRecipients] = useState(false);
   const [recipientsErr, setRecipientsErr] = useState<string | null>(null);
   const [recipientsMsg, setRecipientsMsg] = useState<string | null>(null);
-  const [recipientsOfflineUpdatedAt, setRecipientsOfflineUpdatedAt] = useState<string | null>(null);
-  const [recUserId, setRecUserId] = useState<number>(0);
+  const [recUserId, setRecUserId] = useState<number>(
+    () =>
+      readCachedEntry<CachedRecipientsPayload>(CACHE_KEYS.notificationRecipients)?.data.managers[0]
+        ?.id ?? 0
+  );
   const [recChannel, setRecChannel] = useState<NotificationChannel>('EMAIL');
   const [recDestination, setRecDestination] = useState('');
   const [savingRecipient, setSavingRecipient] = useState(false);
@@ -185,28 +214,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setLoadingSettings(false);
       return;
     }
-    setLoadingSettings(true);
+    const cachedEntry = readCachedEntry<AppSettings>('settings_general');
+    const cachedFallback = cachedEntry?.data ?? getCachedSettings();
+    if (cachedFallback) {
+      setSettings(cachedFallback);
+      setLoadingSettings(false);
+    } else {
+      setLoadingSettings(true);
+    }
     setSettingsErr(null);
     try {
       const res = await api.getSettings();
       setSettings(res.settings);
-      setSettingsOfflineUpdatedAt(null);
       writeCachedEntry<AppSettings>('settings_general', res.settings);
     } catch (err) {
       const offline =
         (typeof navigator !== 'undefined' && navigator.onLine === false) ||
         isLikelyNetworkError(err);
-      if (offline) {
-        const cachedEntry = readCachedEntry<AppSettings>('settings_general');
-        const fallbackSettings = cachedEntry?.data ?? getCachedSettings();
-        if (fallbackSettings) {
-          setSettings(fallbackSettings);
-          setSettingsOfflineUpdatedAt(cachedEntry?.updatedAt ?? 'cached');
-          setSettingsErr(null);
-          return;
-        }
+      if (offline && cachedFallback) {
+        setSettings(cachedFallback);
+        setSettingsErr(null);
+        return;
       }
-      setSettingsErr(err instanceof ApiError ? err.message : 'Failed to load settings.');
+      if (!cachedFallback) {
+        setSettingsErr(err instanceof ApiError ? err.message : 'Failed to load settings.');
+      }
     } finally {
       setLoadingSettings(false);
     }
@@ -218,13 +250,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const loadUsers = useCallback(async () => {
     if (!canLoadStaffData) return;
-    setLoadingUsers(true);
-    setUsersErr(null);
     const trimmedQuery = userQuery.trim();
+    const cached = readCachedEntry<CachedUsersPayload>(CACHE_KEYS.staffUsers);
+    if (cached) {
+      const needle = trimmedQuery.toLowerCase();
+      const filtered = needle
+        ? cached.data.items.filter(
+            (u) =>
+              u.full_name.toLowerCase().includes(needle) ||
+              u.username.toLowerCase().includes(needle) ||
+              ROLE_LABELS[u.role].toLowerCase().includes(needle)
+          )
+        : cached.data.items;
+      setUsers(filtered);
+      setLoadingUsers(false);
+    } else {
+      setLoadingUsers(true);
+    }
+    setUsersErr(null);
     try {
       const res = await api.listUsers({ q: trimmedQuery, limit: 50 });
       setUsers(res.items);
-      setUsersOfflineUpdatedAt(null);
       if (!trimmedQuery) {
         writeCachedEntry<CachedUsersPayload>(CACHE_KEYS.staffUsers, {
           items: res.items,
@@ -235,25 +281,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const offline =
         (typeof navigator !== 'undefined' && navigator.onLine === false) ||
         isLikelyNetworkError(err);
-      if (offline) {
-        const cached = readCachedEntry<CachedUsersPayload>(CACHE_KEYS.staffUsers);
-        if (cached) {
-          const needle = trimmedQuery.toLowerCase();
-          const filtered = needle
-            ? cached.data.items.filter(
-                (u) =>
-                  u.full_name.toLowerCase().includes(needle) ||
-                  u.username.toLowerCase().includes(needle) ||
-                  ROLE_LABELS[u.role].toLowerCase().includes(needle)
-              )
-            : cached.data.items;
-          setUsers(filtered);
-          setUsersOfflineUpdatedAt(cached.updatedAt);
-          setUsersErr(null);
-          return;
-        }
+      if (offline && cached) {
+        setUsersErr(null);
+        return;
       }
-      setUsersErr(err instanceof ApiError ? err.message : 'Failed to load staff accounts.');
+      if (!cached) {
+        setUsersErr(err instanceof ApiError ? err.message : 'Failed to load staff accounts.');
+      }
     } finally {
       setLoadingUsers(false);
     }
@@ -267,7 +301,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const loadRecipients = useCallback(async () => {
     if (!canLoadAdminData) return;
-    setLoadingRecipients(true);
+    const cached = readCachedEntry<CachedRecipientsPayload>(CACHE_KEYS.notificationRecipients);
+    if (cached) {
+      setRecipients(cached.data.items);
+      setManagers(cached.data.managers);
+      setEmailConfigured(cached.data.emailConfigured);
+      setRecUserId((prev) => prev || cached.data.managers[0]?.id || 0);
+      setLoadingRecipients(false);
+    } else {
+      setLoadingRecipients(true);
+    }
     setRecipientsErr(null);
     try {
       const res = await api.listNotificationRecipients();
@@ -275,25 +318,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setManagers(res.managers);
       setEmailConfigured(res.emailConfigured);
       setRecUserId((prev) => prev || res.managers[0]?.id || 0);
-      setRecipientsOfflineUpdatedAt(null);
       writeCachedEntry<CachedRecipientsPayload>(CACHE_KEYS.notificationRecipients, res);
     } catch (err) {
       const offline =
         (typeof navigator !== 'undefined' && navigator.onLine === false) ||
         isLikelyNetworkError(err);
-      if (offline) {
-        const cached = readCachedEntry<CachedRecipientsPayload>(CACHE_KEYS.notificationRecipients);
-        if (cached) {
-          setRecipients(cached.data.items);
-          setManagers(cached.data.managers);
-          setEmailConfigured(cached.data.emailConfigured);
-          setRecUserId((prev) => prev || cached.data.managers[0]?.id || 0);
-          setRecipientsOfflineUpdatedAt(cached.updatedAt);
-          setRecipientsErr(null);
-          return;
-        }
+      if (offline && cached) {
+        setRecipientsErr(null);
+        return;
       }
-      setRecipientsErr(err instanceof ApiError ? err.message : 'Failed to load recipients.');
+      if (!cached) {
+        setRecipientsErr(err instanceof ApiError ? err.message : 'Failed to load recipients.');
+      }
     } finally {
       setLoadingRecipients(false);
     }
@@ -527,6 +563,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     </div>
   );
 
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setLogoProcessing(true);
+    setSettingsErr(null);
+    try {
+      const compressed = await compressCompanyLogo(file);
+      setSettings((prev) => ({ ...prev, company_logo: compressed }));
+    } catch (err) {
+      setSettingsErr(err instanceof Error ? err.message : 'Could not process logo image.');
+    } finally {
+      setLogoProcessing(false);
+    }
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingSettings(true);
@@ -535,7 +587,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const res = await api.updateSettings(settings);
       setSettings(res.settings);
-      setSettingsOfflineUpdatedAt(null);
       writeCachedEntry<AppSettings>('settings_general', res.settings);
       setSettingsMsg('System settings saved and logged to the audit trail.');
       onSettingsChanged?.(res.settings);
@@ -803,21 +854,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {tab === 'general' && canLoadAdminData && (
         <form onSubmit={handleSaveSettings} className="space-y-6">
-          {settingsOfflineUpdatedAt && (
-            <div
-              role="status"
-              className="flex items-center gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-950"
-            >
-              <WifiOff className="h-4 w-4 text-amber-700 shrink-0" aria-hidden="true" />
-              <span>
-                Offline mode — showing cached settings
-                {settingsOfflineUpdatedAt !== 'cached'
-                  ? ` (last updated ${formatHarareTime(settingsOfflineUpdatedAt)})`
-                  : ''}
-                . Changes save when back online.
-              </span>
-            </div>
-          )}
           {settingsErr && (
             <div
               role="alert"
@@ -844,45 +880,103 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="h-11 rounded-xl bg-blue-100/70" />
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="s-company-name" className="block text-sm font-semibold text-blue-950">
-                    Company or Yard Name
-                  </label>
-                  <input
-                    id="s-company-name"
-                    type="text"
-                    value={settings.company_name}
-                    onChange={(e) => setSettings({ ...settings, company_name: e.target.value })}
-                    className="cyan-glow-input mt-1.5 block w-full min-h-[48px] rounded-xl border border-blue-200 px-3.5 text-base text-blue-950"
-                  />
+              <div className="space-y-5">
+                {/* Company Logo Upload */}
+                <div className="rounded-xl border border-blue-100 bg-blue-50/40 p-4 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-center gap-3.5">
+                    <div className="h-16 w-16 rounded-xl border border-blue-200 bg-white flex items-center justify-center overflow-hidden shrink-0 shadow-xs">
+                      {settings.company_logo ? (
+                        <img
+                          src={settings.company_logo}
+                          alt={`${settings.company_name || 'Company'} logo preview`}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-contain p-1"
+                        />
+                      ) : (
+                        <ImagePlus className="h-7 w-7 text-blue-400" aria-hidden="true" />
+                      )}
+                    </div>
+                    <div>
+                      <div className="text-sm font-semibold text-blue-950">Company Brand Logo</div>
+                      <p className="text-xs text-slate-600">
+                        Displayed on the sign-in screen, app header, checklists, and exported reports. PNG, JPG, or WEBP.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <label className="cyan-glow-outline inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl border border-blue-200 bg-white px-4 text-xs font-semibold text-blue-900">
+                      <Upload className="h-4 w-4 text-cyan-600" aria-hidden="true" />
+                      <span>
+                        {logoProcessing
+                          ? 'Compressing...'
+                          : settings.company_logo
+                            ? 'Change Logo'
+                            : 'Upload Logo'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={handleLogoFileChange}
+                        disabled={logoProcessing}
+                        className="sr-only"
+                      />
+                    </label>
+                    {settings.company_logo && (
+                      <button
+                        type="button"
+                        onClick={() => setSettings({ ...settings, company_logo: '' })}
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 text-xs font-semibold text-red-700 hover:bg-red-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Remove</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div>
-                  <label htmlFor="s-contact" className="block text-sm font-semibold text-blue-950">
-                    Contact Phone Numbers
-                  </label>
-                  <input
-                    id="s-contact"
-                    type="text"
-                    value={settings.contact_numbers}
-                    onChange={(e) => setSettings({ ...settings, contact_numbers: e.target.value })}
-                    className="cyan-glow-input mt-1.5 block w-full min-h-[48px] rounded-xl border border-blue-200 px-3.5 text-base text-blue-950"
-                  />
-                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="s-company-name" className="block text-sm font-semibold text-blue-950">
+                      Company or Yard Name
+                    </label>
+                    <input
+                      id="s-company-name"
+                      type="text"
+                      value={settings.company_name}
+                      onChange={(e) => setSettings({ ...settings, company_name: e.target.value })}
+                      className="cyan-glow-input mt-1.5 block w-full min-h-[48px] rounded-xl border border-blue-200 px-3.5 text-base text-blue-950"
+                    />
+                  </div>
 
-                <div className="sm:col-span-2">
-                  <label htmlFor="s-address" className="block text-sm font-semibold text-blue-950">
-                    Yard / Office Address
-                  </label>
-                  <input
-                    id="s-address"
-                    type="text"
-                    value={settings.company_address}
-                    onChange={(e) => setSettings({ ...settings, company_address: e.target.value })}
-                    className="cyan-glow-input mt-1.5 block w-full min-h-[48px] rounded-xl border border-blue-200 px-3.5 text-base text-blue-950"
-                  />
+                  <div>
+                    <label htmlFor="s-contact" className="block text-sm font-semibold text-blue-950">
+                      Contact Phone Numbers
+                    </label>
+                    <input
+                      id="s-contact"
+                      type="text"
+                      value={settings.contact_numbers}
+                      onChange={(e) => setSettings({ ...settings, contact_numbers: e.target.value })}
+                      className="cyan-glow-input mt-1.5 block w-full min-h-[48px] rounded-xl border border-blue-200 px-3.5 text-base text-blue-950"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label htmlFor="s-address" className="block text-sm font-semibold text-blue-950">
+                      Yard / Office Address
+                    </label>
+                    <input
+                      id="s-address"
+                      type="text"
+                      value={settings.company_address}
+                      onChange={(e) => setSettings({ ...settings, company_address: e.target.value })}
+                      className="cyan-glow-input mt-1.5 block w-full min-h-[48px] rounded-xl border border-blue-200 px-3.5 text-base text-blue-950"
+                    />
+                  </div>
                 </div>
+                <p className="text-xs text-slate-500">
+                  Data retention rule: compressed dashboard odometer &amp; fuel evidence photos are kept for 90 days (3 months) and automatically purged from the database afterward to preserve storage.
+                </p>
               </div>
             )}
           </div>
@@ -999,18 +1093,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {tab === 'users' && canLoadStaffData && (
         <div className="space-y-4">
-          {usersOfflineUpdatedAt && (
-            <div
-              role="status"
-              className="flex items-center gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-950"
-            >
-              <WifiOff className="h-4 w-4 text-amber-700 shrink-0" aria-hidden="true" />
-              <span>
-                Offline mode — showing cached staff accounts (last updated{' '}
-                {formatHarareTime(usersOfflineUpdatedAt)}). Will refresh instantly when connected.
-              </span>
-            </div>
-          )}
           {usersErr && (
             <div
               role="alert"
@@ -1139,18 +1221,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {tab === 'recipients' && canLoadAdminData && (
         <div className="space-y-5">
-          {recipientsOfflineUpdatedAt && (
-            <div
-              role="status"
-              className="flex items-center gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-950"
-            >
-              <WifiOff className="h-4 w-4 text-amber-700 shrink-0" aria-hidden="true" />
-              <span>
-                Offline mode — showing cached notification recipients (last updated{' '}
-                {formatHarareTime(recipientsOfflineUpdatedAt)}).
-              </span>
-            </div>
-          )}
           {recipientsErr && (
             <div
               role="alert"

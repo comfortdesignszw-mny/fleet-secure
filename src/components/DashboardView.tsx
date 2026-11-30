@@ -53,22 +53,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const today = toHarareDate(new Date());
   const monthStart = `${today.slice(0, 7)}-01`;
 
+  const [initialCache] = useState(
+    () =>
+      readCachedEntry<DashboardData>(CACHE_KEYS.dashboardRange(monthStart, today)) ??
+      readCachedEntry<DashboardData>(CACHE_KEYS.dashboardDefault)
+  );
   const [fromDate, setFromDate] = useState(monthStart);
   const [toDate, setToDate] = useState(today);
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [usingCache, setUsingCache] = useState(false);
-  const [cacheUpdatedAt, setCacheUpdatedAt] = useState<string | null>(null);
+  const [data, setData] = useState<DashboardData | null>(() => initialCache?.data ?? null);
+  const [loading, setLoading] = useState(() => !initialCache);
   const [error, setError] = useState<string | null>(null);
 
   const [sortKey, setSortKey] = useState<SortKey>('total_mileage');
   const [sortAsc, setSortAsc] = useState(false);
 
   const loadDashboard = useCallback(async () => {
-    setLoading(true);
+    const cached =
+      readCachedEntry<DashboardData>(CACHE_KEYS.dashboardRange(fromDate, toDate)) ??
+      readCachedEntry<DashboardData>(CACHE_KEYS.dashboardDefault);
+    if (!cached && !data) {
+      setLoading(true);
+    }
     setError(null);
-    setUsingCache(false);
-    setCacheUpdatedAt(null);
     try {
       const res = await api.getDashboard({ from: fromDate, to: toDate });
       setData(res);
@@ -78,15 +84,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       }
     } catch (err) {
       if (isLikelyNetworkError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-        const cached =
-          readCachedEntry<DashboardData>(CACHE_KEYS.dashboardRange(fromDate, toDate)) ??
-          readCachedEntry<DashboardData>(CACHE_KEYS.dashboardDefault);
         if (cached) {
           setData(cached.data);
-          setUsingCache(true);
-          setCacheUpdatedAt(cached.updatedAt);
         } else {
-          setError('Offline mode — no cached dashboard stats saved yet.');
+          setError('No cached dashboard stats saved yet for offline viewing.');
         }
       } else {
         setError(err instanceof ApiError ? err.message : 'Could not load dashboard.');
@@ -94,7 +95,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [fromDate, toDate, monthStart, today]);
+  }, [fromDate, toDate, monthStart, today, data]);
 
   useEffect(() => {
     loadDashboard();
@@ -189,16 +190,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <span>Refresh</span>
         </button>
       </div>
-
-      {usingCache && (
-        <div
-          role="status"
-          className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900"
-        >
-          Offline mode — showing cached Fleet Dashboard stats
-          {cacheUpdatedAt ? ` (last updated ${formatHarareTime(cacheUpdatedAt)} CAT)` : ''}. Ready to sync &amp; update instantly on active connection.
-        </div>
-      )}
 
       {error && (
         <div

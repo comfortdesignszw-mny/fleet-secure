@@ -699,12 +699,12 @@ export default function App() {
       <aside className="hidden md:flex md:w-64 md:flex-col md:border-r md:border-blue-100 md:bg-white md:shrink-0">
         <div className="flex h-16 items-center gap-2.5 border-b border-blue-100 px-5">
           <img
-            src="/pwa-192x192.png"
-            alt="Fleet Secure logo"
+            src={settings.company_logo || '/pwa-192x192.png'}
+            alt={`${settings.company_name || en.appName} logo`}
             referrerPolicy="no-referrer"
-            className="h-9 w-9 rounded-xl shadow-sm shadow-cyan-500/30 object-cover shrink-0 ring-1 ring-blue-200/80"
+            className="h-9 w-9 rounded-xl bg-white shadow-sm shadow-cyan-500/30 object-contain shrink-0 ring-1 ring-blue-200/80"
           />
-          <span className="font-display text-lg font-bold tracking-tight text-blue-950 whitespace-nowrap">
+          <span className="font-display text-lg font-bold tracking-tight text-blue-950 truncate">
             {en.appName}
           </span>
         </div>
@@ -782,10 +782,10 @@ export default function App() {
             </button>
             <div className="flex items-center gap-2 md:hidden min-w-0">
               <img
-                src="/pwa-192x192.png"
-                alt="Fleet Secure logo"
+                src={settings.company_logo || '/pwa-192x192.png'}
+                alt={`${settings.company_name || en.appName} logo`}
                 referrerPolicy="no-referrer"
-                className="h-7 w-7 rounded-lg shadow-xs object-cover shrink-0 ring-1 ring-blue-200/80"
+                className="h-7 w-7 rounded-lg bg-white shadow-xs object-contain shrink-0 ring-1 ring-blue-200/80"
               />
               <span className="font-display text-base font-bold text-blue-950 truncate">
                 {en.appName}
@@ -939,10 +939,10 @@ export default function App() {
               <div className="flex h-14 items-center justify-between border-b border-blue-100 px-4">
                 <div className="flex items-center gap-2">
                   <img
-                    src="/pwa-192x192.png"
-                    alt="Fleet Secure logo"
+                    src={settings.company_logo || '/pwa-192x192.png'}
+                    alt={`${settings.company_name || en.appName} logo`}
                     referrerPolicy="no-referrer"
-                    className="h-8 w-8 rounded-lg shadow-xs object-cover shrink-0 ring-1 ring-blue-200/80"
+                    className="h-8 w-8 rounded-lg bg-white shadow-xs object-contain shrink-0 ring-1 ring-blue-200/80"
                   />
                   <span className="font-display text-lg font-bold text-blue-950">{en.appName}</span>
                 </div>
@@ -1106,6 +1106,7 @@ export default function App() {
             <ChecklistsView
               currentUser={user}
               companyName={settings.company_name}
+              companyLogo={settings.company_logo}
               initialPrefill={pendingChecklistPrefill}
               onConsumePrefill={() => setPendingChecklistPrefill(null)}
               initialChecklistId={selectedChecklistId}

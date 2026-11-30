@@ -51,6 +51,27 @@ export interface FuelCalcResult {
   threshold_litres: number;
 }
 
+const DASHBOARD_PHOTO_RE = /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i;
+const MAX_DASHBOARD_PHOTO_LEN = 550_000;
+
+function validateDashboardPhotoDataUrl(
+  raw: unknown,
+  label: string
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (raw === undefined || raw === null || raw === '') {
+    return { ok: true, value: null };
+  }
+  const str = String(raw).trim();
+  if (!str) return { ok: true, value: null };
+  if (!DASHBOARD_PHOTO_RE.test(str)) {
+    return { ok: false, error: `${label} must be a valid PNG, JPG, or WEBP image.` };
+  }
+  if (str.length > MAX_DASHBOARD_PHOTO_LEN) {
+    return { ok: false, error: `${label} is too large after compression. Retake or choose a smaller image.` };
+  }
+  return { ok: true, value: str };
+}
+
 export function calculateTripFuelAndMileage(params: {
   mileageOut: number;
   mileageIn: number;
@@ -118,7 +139,7 @@ function toHarareDateStr(date: Date): string {
   }).format(date);
 }
 
-function mapTripSummaryRow(
+export function mapTripSummaryRow(
   row: Record<string, unknown>,
   overdueHours: number,
   nowMs: number,
@@ -221,6 +242,8 @@ function mapTripSummaryRow(
       ? (String(row.checklist_hirer_type) as ChecklistHirerType)
       : null,
     checklist_hirer_name: row.checklist_hirer_name ? String(row.checklist_hirer_name) : null,
+    has_dashboard_photo_out: Number(row.has_dashboard_photo_out ?? 0) === 1,
+    has_dashboard_photo_in: Number(row.has_dashboard_photo_in ?? 0) === 1,
   };
 }
 
@@ -231,7 +254,7 @@ const EFFECTIVE_CHECKLIST_EXPR = `COALESCE(t.checklist_id, (
   LIMIT 1
 ))`;
 
-const TRIP_SUMMARY_SELECT = `
+export const TRIP_SUMMARY_SELECT = `
   SELECT
     t.id, t.trip_type, t.vehicle_id, t.driver_id, t.status, t.client_name, t.destination, t.reason,
     t.days_hired, t.expected_return_date, t.checklist_id, t.created_at,
@@ -242,7 +265,9 @@ const TRIP_SUMMARY_SELECT = `
     v.reg_number, v.make_model, v.vehicle_type, v.vehicle_class,
     d.full_name AS driver_name, d.phone AS driver_phone,
     tout.out_at, tout.mileage_out, tout.fuel_out, tout.flags AS out_flags,
+    CASE WHEN tout.dashboard_photo_out IS NOT NULL AND tout.dashboard_photo_out != '' THEN 1 ELSE 0 END AS has_dashboard_photo_out,
     tin.in_at, tin.mileage_in, tin.fuel_in, tin.total_mileage, tin.est_fuel_litres, tin.gauge_fuel_litres, tin.flags AS in_flags,
+    CASE WHEN tin.dashboard_photo_in IS NOT NULL AND tin.dashboard_photo_in != '' THEN 1 ELSE 0 END AS has_dashboard_photo_in,
     COALESCE((
       SELECT COUNT(*) FROM corrections c
       WHERE (c.target_table = 'trips' AND c.target_id = t.id)
@@ -438,6 +463,8 @@ export function registerTripRoutes(
         flags: parseFlags(outRow!.flags),
         recorded_by: Number(outRow!.recorded_by),
         recorded_by_name: String(outRow!.recorded_by_name ?? ''),
+        dashboard_photo_out: outRow!.dashboard_photo_out ? String(outRow!.dashboard_photo_out) : null,
+        dashboard_photo_out_at: outRow!.dashboard_photo_out_at ? String(outRow!.dashboard_photo_out_at) : null,
       },
       inRecord: inRow
         ? {
@@ -455,6 +482,8 @@ export function registerTripRoutes(
             est_fuel_litres: Number(inRow.est_fuel_litres),
             gauge_fuel_litres: Number(inRow.gauge_fuel_litres),
             flags: parseFlags(inRow.flags),
+            dashboard_photo_in: inRow.dashboard_photo_in ? String(inRow.dashboard_photo_in) : null,
+            dashboard_photo_in_at: inRow.dashboard_photo_in_at ? String(inRow.dashboard_photo_in_at) : null,
           }
         : null,
       corrections,
@@ -482,6 +511,7 @@ export function registerTripRoutes(
       checklist_id?: number | null;
       notes?: string;
       device_time?: string;
+      dashboard_photo_out?: string | null;
     };
     try {
       body = await c.req.json();
@@ -500,6 +530,11 @@ export function registerTripRoutes(
     const checklistBy = (body.opening_checklist_by || '').trim();
     const notes = (body.notes || '').trim();
     const deviceTime = body.device_time ? String(body.device_time).trim() : null;
+    const photoOutCheck = validateDashboardPhotoDataUrl(body.dashboard_photo_out, 'Departure dashboard photo');
+    if (!photoOutCheck.ok) {
+      return c.json({ error: photoOutCheck.error }, 400);
+    }
+    const dashboardPhotoOut = photoOutCheck.value;
 
     let daysHired: number | null = null;
     let expectedReturnDate: string | null = null;
@@ -1085,8 +1120,8 @@ export function registerTripRoutes(
     }
 
     await c.env.DB.prepare(
-      `INSERT INTO trip_out (trip_id, out_at, device_time, received_at, mileage_out, fuel_out, opening_checklist_by, notes, flags, recorded_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO trip_out (trip_id, out_at, device_time, received_at, mileage_out, fuel_out, opening_checklist_by, notes, flags, recorded_by, dashboard_photo_out, dashboard_photo_out_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(
         tripId,
@@ -1098,7 +1133,9 @@ export function registerTripRoutes(
         checklistBy,
         notes,
         JSON.stringify(outFlags),
-        actor.id
+        actor.id,
+        dashboardPhotoOut,
+        dashboardPhotoOut ? nowIso : null
       )
       .run();
 
@@ -1189,6 +1226,7 @@ export function registerTripRoutes(
       closing_checklist_by?: string;
       notes?: string;
       device_time?: string;
+      dashboard_photo_in?: string | null;
     };
     try {
       body = await c.req.json();
@@ -1201,6 +1239,11 @@ export function registerTripRoutes(
     const checklistBy = (body.closing_checklist_by || '').trim();
     const notes = (body.notes || '').trim();
     const deviceTime = body.device_time ? String(body.device_time).trim() : null;
+    const photoInCheck = validateDashboardPhotoDataUrl(body.dashboard_photo_in, 'Return dashboard photo');
+    if (!photoInCheck.ok) {
+      return c.json({ error: photoInCheck.error }, 400);
+    }
+    const dashboardPhotoIn = photoInCheck.value;
 
     const existing = await c.env.DB.prepare(
       `SELECT t.*, v.vehicle_class, v.reg_number, v.make_model, d.full_name AS driver_name,
@@ -1282,8 +1325,8 @@ export function registerTripRoutes(
 
     await c.env.DB.prepare(
       `INSERT INTO trip_in
-       (trip_id, in_at, device_time, received_at, mileage_in, fuel_in, closing_checklist_by, notes, recorded_by, total_mileage, est_fuel_litres, gauge_fuel_litres, flags)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (trip_id, in_at, device_time, received_at, mileage_in, fuel_in, closing_checklist_by, notes, recorded_by, total_mileage, est_fuel_litres, gauge_fuel_litres, flags, dashboard_photo_in, dashboard_photo_in_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(
         tripId,
@@ -1298,7 +1341,9 @@ export function registerTripRoutes(
         calc.total_mileage,
         calc.est_fuel_litres,
         calc.gauge_fuel_litres,
-        JSON.stringify(inFlags)
+        JSON.stringify(inFlags),
+        dashboardPhotoIn,
+        dashboardPhotoIn ? nowIso : null
       )
       .run();
 

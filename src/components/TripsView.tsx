@@ -53,6 +53,31 @@ function toHarareDateOnly(isoString: string): string {
   }).format(dt);
 }
 
+function readInitialTripsState(): { items: TripSummary[]; total: number; hydrated: boolean } {
+  const cachedV2 = readCachedEntry<CachedTripsPayload>(CACHE_KEYS.tripsAll);
+  if (cachedV2) {
+    return {
+      items: cachedV2.data.items.slice(0, 20),
+      total: cachedV2.data.total,
+      hydrated: true,
+    };
+  }
+  try {
+    const legacy = localStorage.getItem(LEGACY_CACHE_KEY);
+    if (legacy) {
+      const parsed = JSON.parse(legacy) as TripSummary[];
+      return {
+        items: parsed.slice(0, 20),
+        total: parsed.length,
+        hydrated: true,
+      };
+    }
+  } catch {
+    // Ignore cache parse error
+  }
+  return { items: [], total: 0, hydrated: false };
+}
+
 export const TripsView: React.FC<TripsViewProps> = ({
   userRole,
   initialTripId = null,
@@ -62,6 +87,7 @@ export const TripsView: React.FC<TripsViewProps> = ({
   onOpenVehicle,
 }) => {
   const canCorrect = userRole === 'SUPERVISOR' || userRole === 'ADMIN';
+  const [initialCache] = useState(() => readInitialTripsState());
 
   const [tab, setTab] = useState<'OPEN' | 'CLOSED' | 'ALL'>('ALL');
   const [tripType, setTripType] = useState<TripType | ''>('');
@@ -73,16 +99,18 @@ export const TripsView: React.FC<TripsViewProps> = ({
   const [page, setPage] = useState(1);
   const limit = 20;
 
-  const [items, setItems] = useState<TripSummary[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [items, setItems] = useState<TripSummary[]>(() => initialCache.items);
+  const [total, setTotal] = useState(() => initialCache.total);
+  const [loading, setLoading] = useState(() => !initialCache.hydrated);
   const [error, setError] = useState<string | null>(null);
-  const [usingCache, setUsingCache] = useState(false);
-  const [cacheUpdatedAt, setCacheUpdatedAt] = useState<string | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<{ title: string; url: string } | null>(null);
 
   // Detail state
   const [selectedId, setSelectedId] = useState<number | null>(initialTripId);
-  const [detail, setDetail] = useState<TripDetail | null>(null);
+  const [detail, setDetail] = useState<TripDetail | null>(() => {
+    if (!initialTripId) return null;
+    return readCachedEntry<TripDetail>(CACHE_KEYS.tripDetail(initialTripId))?.data ?? null;
+  });
   const [detailLoading, setDetailLoading] = useState(false);
 
   // Correction modal state
@@ -129,10 +157,11 @@ export const TripsView: React.FC<TripsViewProps> = ({
   );
 
   const fetchTrips = useCallback(async () => {
-    setLoading(true);
+    const cachedV2 = readCachedEntry<CachedTripsPayload>(CACHE_KEYS.tripsAll);
+    if (!cachedV2 && items.length === 0) {
+      setLoading(true);
+    }
     setError(null);
-    setUsingCache(false);
-    setCacheUpdatedAt(null);
     try {
       const res = await api.listTrips({
         status: tab === 'ALL' ? '' : tab,
@@ -159,9 +188,7 @@ export const TripsView: React.FC<TripsViewProps> = ({
       }
     } catch (err) {
       if (isLikelyNetworkError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-        const cachedV2 = readCachedEntry<CachedTripsPayload>(CACHE_KEYS.tripsAll);
         let rawList: TripSummary[] | null = cachedV2?.data.items ?? null;
-        const updatedAt = cachedV2?.updatedAt ?? null;
         if (!rawList) {
           try {
             const legacy = localStorage.getItem(LEGACY_CACHE_KEY);
@@ -174,10 +201,8 @@ export const TripsView: React.FC<TripsViewProps> = ({
           const applied = applyOfflineTripFilters(rawList);
           setItems(applied.paged);
           setTotal(applied.total);
-          setUsingCache(true);
-          setCacheUpdatedAt(updatedAt);
         } else {
-          setError('Offline mode — no cached trips saved yet.');
+          setError('No cached trips saved yet for offline viewing.');
         }
       } else {
         setError(err instanceof ApiError ? err.message : 'Could not load trips.');
@@ -185,25 +210,26 @@ export const TripsView: React.FC<TripsViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [tab, tripType, flaggedOnly, fromDate, toDate, query, page, applyOfflineTripFilters]);
+  }, [tab, tripType, flaggedOnly, fromDate, toDate, query, page, applyOfflineTripFilters, items.length]);
 
   const loadDetail = useCallback(async (id: number) => {
     setSelectedId(id);
-    setDetailLoading(true);
+    const cachedDetail = readCachedEntry<TripDetail>(CACHE_KEYS.tripDetail(id));
+    if (cachedDetail) {
+      setDetail(cachedDetail.data);
+      setDetailLoading(false);
+    } else {
+      setDetailLoading(true);
+    }
     setError(null);
-    setUsingCache(false);
-    setCacheUpdatedAt(null);
     try {
       const data = await api.getTrip(id);
       setDetail(data);
       writeCachedEntry<TripDetail>(CACHE_KEYS.tripDetail(id), data);
     } catch (err) {
       if (isLikelyNetworkError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-        const cachedDetail = readCachedEntry<TripDetail>(CACHE_KEYS.tripDetail(id));
         if (cachedDetail) {
           setDetail(cachedDetail.data);
-          setUsingCache(true);
-          setCacheUpdatedAt(cachedDetail.updatedAt);
         } else {
           const cachedAll = readCachedEntry<CachedTripsPayload>(CACHE_KEYS.tripsAll);
           const match = cachedAll?.data.items.find((t) => t.id === id);
@@ -244,10 +270,8 @@ export const TripsView: React.FC<TripsViewProps> = ({
                   : null,
               corrections: [],
             });
-            setUsingCache(true);
-            setCacheUpdatedAt(cachedAll?.updatedAt ?? null);
           } else {
-            setError('You are offline and this trip’s details have not been cached yet.');
+            setError('This trip’s full details have not been cached locally yet.');
           }
         }
       } else {
@@ -400,15 +424,6 @@ export const TripsView: React.FC<TripsViewProps> = ({
           </div>
         </div>
 
-        {usingCache && (
-          <div
-            role="status"
-            className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900"
-          >
-            Offline mode — showing cached trip record
-            {cacheUpdatedAt ? ` (last updated ${formatHarareTime(cacheUpdatedAt)} CAT)` : ''}. Will refresh automatically when connected.
-          </div>
-        )}
         {corrNotice && (
           <div
             role="status"
@@ -645,6 +660,34 @@ export const TripsView: React.FC<TripsViewProps> = ({
                       <dd className="mt-1 text-slate-800">{detail.out.notes}</dd>
                     </div>
                   )}
+                  {detail.out.dashboard_photo_out && (
+                    <div className="py-3 space-y-1.5">
+                      <dt className="text-slate-500 font-medium">
+                        Departure Dashboard Evidence
+                      </dt>
+                      <dd>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPhotoPreview({
+                              title: `Departure Dashboard — ${detail.trip.reg_number}`,
+                              url: detail.out.dashboard_photo_out!,
+                            })
+                          }
+                          className="group block overflow-hidden rounded-xl border border-blue-200 bg-slate-50 text-left hover:border-cyan-400"
+                        >
+                          <img
+                            src={detail.out.dashboard_photo_out}
+                            alt="Departure dashboard odometer and fuel gauge"
+                            className="max-h-48 w-full object-cover transition-transform group-hover:scale-[1.01]"
+                          />
+                          <div className="px-3 py-1.5 text-[11px] text-slate-500">
+                            Tap to enlarge · Auto-deleted after 90 days
+                          </div>
+                        </button>
+                      </dd>
+                    </div>
+                  )}
                 </dl>
               </div>
 
@@ -694,6 +737,34 @@ export const TripsView: React.FC<TripsViewProps> = ({
                       <div className="py-2">
                         <dt className="text-slate-500">Notes</dt>
                         <dd className="mt-1 text-slate-800">{detail.inRecord.notes}</dd>
+                      </div>
+                    )}
+                    {detail.inRecord.dashboard_photo_in && (
+                      <div className="py-3 space-y-1.5">
+                        <dt className="text-slate-500 font-medium">
+                          Return Dashboard Evidence
+                        </dt>
+                        <dd>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPhotoPreview({
+                                title: `Return Dashboard — ${detail.trip.reg_number}`,
+                                url: detail.inRecord!.dashboard_photo_in!,
+                              })
+                            }
+                            className="group block overflow-hidden rounded-xl border border-blue-200 bg-slate-50 text-left hover:border-cyan-400"
+                          >
+                            <img
+                              src={detail.inRecord.dashboard_photo_in}
+                              alt="Return dashboard odometer and fuel gauge"
+                              className="max-h-48 w-full object-cover transition-transform group-hover:scale-[1.01]"
+                            />
+                            <div className="px-3 py-1.5 text-[11px] text-slate-500">
+                              Tap to enlarge · Auto-deleted after 90 days
+                            </div>
+                          </button>
+                        </dd>
                       </div>
                     )}
                   </dl>
@@ -904,6 +975,34 @@ export const TripsView: React.FC<TripsViewProps> = ({
             </div>
           </div>
         )}
+        {photoPreview && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-blue-950/75 p-4 backdrop-blur-xs"
+            onClick={() => setPhotoPreview(null)}
+          >
+            <div
+              className="relative max-h-[90vh] max-w-2xl overflow-hidden rounded-2xl border border-blue-200 bg-white p-3 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-3 pb-2">
+                <span className="text-sm font-bold text-blue-950">{photoPreview.title}</span>
+                <button
+                  type="button"
+                  onClick={() => setPhotoPreview(null)}
+                  aria-label="Close photo preview"
+                  className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-slate-600 hover:bg-blue-50"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <img
+                src={photoPreview.url}
+                alt={photoPreview.title}
+                className="max-h-[75vh] w-auto rounded-xl object-contain"
+              />
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -916,16 +1015,6 @@ export const TripsView: React.FC<TripsViewProps> = ({
           Every hire and errand recorded permanently. Tap any trip to view flags, fuel totals, or corrections.
         </p>
       </div>
-
-      {usingCache && (
-        <div
-          role="status"
-          className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900"
-        >
-          Offline mode — showing cached trips
-          {cacheUpdatedAt ? ` (last updated ${formatHarareTime(cacheUpdatedAt)} CAT)` : ''}. Ready to refresh instantly on active connection.
-        </div>
-      )}
 
       {error && (
         <div

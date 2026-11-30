@@ -24,6 +24,7 @@ import type {
   NotificationRecipient,
   NotificationRecord,
   PartsPurchaseRequest,
+  PlateScanResult,
   ReleaseSubhirePayload,
   ReportPreviewData,
   ReportType,
@@ -54,6 +55,12 @@ export class ApiError extends Error {
 const SESSION_TOKEN_KEY = 'fleet_secure_session_token';
 const CACHED_USER_KEY = 'fleet_secure_cached_user';
 const CACHED_SETTINGS_KEY = 'fleet_secure_cached_settings';
+const CACHED_BRANDING_KEY = 'fleet_secure_public_branding';
+
+export interface PublicBranding {
+  company_name: string;
+  company_logo: string;
+}
 
 function readStoredToken(): string | null {
   try {
@@ -120,8 +127,45 @@ export function setCachedSettings(settings: AppSettings | null): void {
     if (typeof localStorage === 'undefined') return;
     if (settings) {
       localStorage.setItem(CACHED_SETTINGS_KEY, JSON.stringify(settings));
+      setCachedPublicBranding({
+        company_name: settings.company_name,
+        company_logo: settings.company_logo || '',
+      });
     } else {
       localStorage.removeItem(CACHED_SETTINGS_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getCachedPublicBranding(): PublicBranding | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(CACHED_BRANDING_KEY);
+    if (raw) {
+      return JSON.parse(raw) as PublicBranding;
+    }
+    const settings = getCachedSettings();
+    if (settings) {
+      return {
+        company_name: settings.company_name,
+        company_logo: settings.company_logo || '',
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedPublicBranding(branding: PublicBranding | null): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (branding) {
+      localStorage.setItem(CACHED_BRANDING_KEY, JSON.stringify(branding));
+    } else {
+      localStorage.removeItem(CACHED_BRANDING_KEY);
     }
   } catch {
     // Ignore storage errors
@@ -274,6 +318,12 @@ export const api = {
     });
     if (res.sessionToken) setSessionToken(res.sessionToken);
     setCachedUser(res.user);
+    return res;
+  },
+
+  getPublicBranding: async () => {
+    const res = await request<PublicBranding>('/public/branding');
+    setCachedPublicBranding(res);
     return res;
   },
 
@@ -607,6 +657,7 @@ export const api = {
       fuel_in: FuelLevel;
       closing_checklist_by: string;
       notes?: string;
+      dashboard_photo_in?: string | null;
       device_time?: string;
     }
   ) => {
@@ -1015,4 +1066,11 @@ export const api = {
     notifyMaintenanceUpdated();
     return res;
   },
+
+  // ---------------- OCR PLATE SCANNER ----------------
+  scanPlate: (image: string) =>
+    request<PlateScanResult>('/ocr/scan-plate', {
+      method: 'POST',
+      body: JSON.stringify({ image }),
+    }),
 };

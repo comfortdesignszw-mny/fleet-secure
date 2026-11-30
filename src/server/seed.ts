@@ -4,8 +4,19 @@ import { hashPin } from './crypto';
 import type { AppEnv, D1DatabaseLike } from './types';
 
 const SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS tenants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name TEXT NOT NULL,
+    logo_data_url TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
+  `INSERT OR IGNORE INTO tenants (id, slug, name, logo_data_url, active)
+   VALUES (1, 'default', 'Fleet Secure Rentals', '', 1)`,
   `CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
     full_name TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('DRIVER', 'SUPERVISOR', 'FLEET_MANAGER', 'ADMIN')),
@@ -90,6 +101,8 @@ const SCHEMA_STATEMENTS = [
     ),
     opening_checklist_by TEXT NOT NULL,
     notes TEXT NOT NULL DEFAULT '',
+    dashboard_photo_out TEXT,
+    dashboard_photo_out_at TEXT,
     flags TEXT NOT NULL DEFAULT '[]',
     recorded_by INTEGER NOT NULL REFERENCES users(id)
   )`,
@@ -104,6 +117,8 @@ const SCHEMA_STATEMENTS = [
     ),
     closing_checklist_by TEXT NOT NULL,
     notes TEXT NOT NULL DEFAULT '',
+    dashboard_photo_in TEXT,
+    dashboard_photo_in_at TEXT,
     recorded_by INTEGER NOT NULL REFERENCES users(id),
     total_mileage INTEGER NOT NULL CHECK (total_mileage >= 0),
     est_fuel_litres REAL NOT NULL,
@@ -141,6 +156,7 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_audit_log_user ON audit_log(user_id)`,
   `CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
+    tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
     value TEXT NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS notification_recipients (
@@ -153,6 +169,7 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_notif_recipients_active ON notification_recipients(active, channel)`,
   `CREATE TABLE IF NOT EXISTS notifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
     recipient_user_id INTEGER NOT NULL REFERENCES users(id),
     event_type TEXT NOT NULL,
     priority TEXT NOT NULL DEFAULT 'NORMAL' CHECK (priority IN ('NORMAL', 'HIGH')),
@@ -168,6 +185,12 @@ const SCHEMA_STATEMENTS = [
     attempts INTEGER NOT NULL DEFAULT 0,
     first_attempt_at TEXT NOT NULL,
     locked_until TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS rate_limits (
+    key TEXT PRIMARY KEY,
+    count INTEGER NOT NULL DEFAULT 0,
+    window_start TEXT NOT NULL,
+    blocked_until TEXT
   )`,
   `CREATE TABLE IF NOT EXISTS vehicle_maintenance_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -334,6 +357,8 @@ const SCHEMA_STATEMENTS = [
     ),
     opening_checklist_by TEXT NOT NULL,
     notes TEXT NOT NULL DEFAULT '',
+    dashboard_photo_in TEXT,
+    dashboard_photo_in_at TEXT,
     status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'RETURNED')),
     received_at TEXT NOT NULL,
     device_time TEXT,
@@ -343,6 +368,8 @@ const SCHEMA_STATEMENTS = [
     ),
     closing_checklist_by TEXT,
     release_notes TEXT NOT NULL DEFAULT '',
+    dashboard_photo_out TEXT,
+    dashboard_photo_out_at TEXT,
     released_at TEXT,
     released_by INTEGER REFERENCES users(id),
     release_device_time TEXT,
@@ -466,6 +493,42 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
   if (seedChecked) return;
 
   await ensureSchemaTables(db);
+
+  // Ensure default tenant row exists on pre-existing DBs
+  try {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO tenants (id, slug, name, logo_data_url, active)
+         VALUES (1, 'default', ?, '', 1)`
+      )
+      .bind(DEFAULT_SETTINGS.company_name)
+      .run();
+  } catch {
+    // Ignore if already seeded
+  }
+
+  // Ensure dashboard photo columns exist on trip_out, trip_in, and subhire_receipts
+  const photoColumnMigrations: Array<[string, string, string]> = [
+    ['trip_out', 'dashboard_photo_out', 'TEXT'],
+    ['trip_out', 'dashboard_photo_out_at', 'TEXT'],
+    ['trip_in', 'dashboard_photo_in', 'TEXT'],
+    ['trip_in', 'dashboard_photo_in_at', 'TEXT'],
+    ['subhire_receipts', 'dashboard_photo_in', 'TEXT'],
+    ['subhire_receipts', 'dashboard_photo_in_at', 'TEXT'],
+    ['subhire_receipts', 'dashboard_photo_out', 'TEXT'],
+    ['subhire_receipts', 'dashboard_photo_out_at', 'TEXT'],
+  ];
+  for (const [tbl, col, colType] of photoColumnMigrations) {
+    try {
+      const cols = await db.prepare(`PRAGMA table_info(${tbl})`).all<{ name: string }>();
+      const names = new Set(cols.results.map((c) => c.name));
+      if (!names.has(col)) {
+        await db.prepare(`ALTER TABLE ${tbl} ADD COLUMN ${col} ${colType}`).run();
+      }
+    } catch {
+      // Ignore if already exists
+    }
+  }
 
   // Ensure newer trip & vehicle columns exist on pre-existing databases
   try {
@@ -794,6 +857,33 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     }
   } catch (err) {
     console.warn('Subhire schema migration check warning:', err);
+  }
+
+  // Ensure additive multi-tenant tenant_id column and indexes exist after any table rebuild migrations
+  const tenantScopedTables = [
+    'users',
+    'drivers',
+    'vehicles',
+    'trips',
+    'checklists',
+    'subhire_receipts',
+    'notifications',
+    'audit_log',
+    'settings',
+  ];
+  for (const tbl of tenantScopedTables) {
+    try {
+      const cols = await db.prepare(`PRAGMA table_info(${tbl})`).all<{ name: string }>();
+      const names = new Set(cols.results.map((c) => c.name));
+      if (!names.has('tenant_id')) {
+        await db.prepare(`ALTER TABLE ${tbl} ADD COLUMN tenant_id INTEGER NOT NULL DEFAULT 1`).run();
+      }
+      if (tbl !== 'settings') {
+        await db.prepare(`CREATE INDEX IF NOT EXISTS idx_${tbl}_tenant ON ${tbl}(tenant_id)`).run();
+      }
+    } catch {
+      // Ignore if table not present or column exists
+    }
   }
 
   // Ensure all default settings keys exist

@@ -27,6 +27,7 @@ async function startServer() {
     APP_URL: process.env.APP_URL,
     RESEND_API_KEY: process.env.RESEND_API_KEY,
     EMAIL_FROM: process.env.EMAIL_FROM,
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
     ALLOW_PREVIEW_SIGNUP: process.env.ALLOW_PREVIEW_SIGNUP ?? 'true',
   };
 
@@ -130,13 +131,17 @@ async function startServer() {
     console.log(`Fleet Secure running on http://0.0.0.0:${PORT}`);
   });
 
-  // Run overdue hire & vehicle service-due alerts periodically in local server mode (mirrors Cloudflare Cron Trigger)
-  const { checkAndNotifyOverdueHires, checkAndNotifyVehicleServiceDues } = await import(
-    './src/server/notifications'
-  );
+  // Run overdue hire, vehicle service-due alerts, and 90-day photo retention cleanup periodically in local server mode
+  const {
+    checkAndNotifyOverdueHires,
+    checkAndNotifyVehicleServiceDues,
+    purgeExpiredDashboardPhotos,
+  } = await import('./src/server/notifications');
+  void purgeExpiredDashboardPhotos(db);
   setInterval(() => {
     void checkAndNotifyOverdueHires(db, { env: appEnv });
     void checkAndNotifyVehicleServiceDues(db, { env: appEnv });
+    void purgeExpiredDashboardPhotos(db);
   }, 15 * 60_000);
 }
 

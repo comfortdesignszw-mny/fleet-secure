@@ -75,9 +75,11 @@ export const OfflineIndicator: React.FC = () => {
         )}
         <span>
           {!isOnline
-            ? queue.length > 0
-              ? `Offline · ${queue.length} record${queue.length === 1 ? '' : 's'} cached locally`
-              : 'Offline mode · Session active, new entries will cache & auto-sync'
+            ? `You are offline — cached data is active. Transactions entered are cached locally and will sync instantly on active connection.${
+                queue.length > 0
+                  ? ` (${queue.length} queued)`
+                  : ''
+              }`
             : syncing
               ? `Syncing ${queue.length} offline record${queue.length === 1 ? '' : 's'}...`
               : `${queue.length} offline record${queue.length === 1 ? '' : 's'} waiting to sync`}

@@ -21,8 +21,14 @@ import {
   type DemoSeedCounts,
 } from './seed';
 import { notifyManagersInApp, registerNotificationRoutes } from './notifications';
+import { scanVehiclePlateWithGemini } from './ocr';
 import { registerMaintenanceRoutes } from './maintenance';
 import { registerReportRoutes } from './reports';
+import {
+  enforceRateLimit,
+  inspectPayloadForThreats,
+  reportSecurityIncident,
+} from './security';
 import { registerSubhireRoutes } from './subhires';
 import { registerTripRoutes } from './trips';
 import type { AppEnv, D1DatabaseLike } from './types';
@@ -110,6 +116,7 @@ function getSessionCookieOptions(c: AppContext) {
 function mapUserRow(row: Record<string, unknown>): UserPublic {
   return {
     id: Number(row.id),
+    tenant_id: row.tenant_id !== undefined && row.tenant_id !== null ? Number(row.tenant_id) : 1,
     username: String(row.username),
     full_name: String(row.full_name),
     role: row.role as Role,
@@ -162,6 +169,53 @@ export function createApp() {
     await next();
   });
 
+  // D1-backed sliding-window rate limiting to prevent flooding and brute-force bursts
+  app.use('*', async (c, next) => {
+    const method = c.req.method.toUpperCase();
+    const path = c.req.path;
+    const ip = getClientIp(c);
+    const ua = getUserAgent(c);
+
+    const isAuthMut =
+      method === 'POST' && (path === '/api/auth/login' || path === '/api/auth/signup-admin');
+    const isMutation =
+      method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+
+    if (isAuthMut || isMutation) {
+      const rl = isAuthMut
+        ? await enforceRateLimit(c.env.DB, `auth:${ip}`, 25, 60_000, 5 * 60_000)
+        : await enforceRateLimit(c.env.DB, `mut:${ip}`, 120, 60_000, 2 * 60_000);
+
+      if (rl.limited) {
+        if (rl.newlyBlocked) {
+          await reportSecurityIncident(
+            c.env.DB,
+            {
+              category: 'RATE_LIMIT_FLOOD',
+              title: `Traffic flood blocked from ${ip}`,
+              body: `Excessive ${isAuthMut ? 'authentication' : 'write'} requests detected from ${ip} on ${method} ${path}. Temporary block applied for ${rl.retryAfterSec}s.`,
+              ip,
+              userAgent: ua,
+              path,
+              method,
+              details: { retry_after_sec: rl.retryAfterSec },
+            },
+            { env: c.env }
+          );
+        }
+        c.header('Retry-After', String(rl.retryAfterSec));
+        return c.json(
+          {
+            error: `Too many requests from your connection. Please wait ${rl.retryAfterSec} seconds and try again.`,
+          },
+          429
+        );
+      }
+    }
+
+    await next();
+  });
+
   // CSRF check for state-changing requests
   app.use('*', async (c, next) => {
     const method = c.req.method.toUpperCase();
@@ -193,6 +247,20 @@ export function createApp() {
           try {
             const originHost = new URL(origin).host.toLowerCase();
             if (!allowedHosts.has(originHost)) {
+              await reportSecurityIncident(
+                c.env.DB,
+                {
+                  category: 'CSRF_MISMATCH',
+                  title: `Cross-origin request blocked (${originHost})`,
+                  body: `A ${method} request to ${c.req.path} from external origin "${originHost}" was rejected from ${getClientIp(c)}.`,
+                  ip: getClientIp(c),
+                  userAgent: getUserAgent(c),
+                  path: c.req.path,
+                  method,
+                  details: { origin_host: originHost },
+                },
+                { env: c.env }
+              );
               return c.json(
                 { error: 'Request origin mismatch. Please reload the page and try again.' },
                 403
@@ -204,6 +272,64 @@ export function createApp() {
         }
       }
     }
+    await next();
+  });
+
+  // Query & JSON payload threat inspection (blocks SQLi, XSS/script injection, phishing links)
+  app.use('*', async (c, next) => {
+    const queryCheck = inspectPayloadForThreats(c.req.query(), 'query');
+    if (!queryCheck.safe) {
+      await reportSecurityIncident(
+        c.env.DB,
+        {
+          category: queryCheck.category ?? 'SQL_INJECTION',
+          title: `Suspicious query blocked (${queryCheck.category})`,
+          body: `Blocked suspicious query input on ${c.req.method} ${c.req.path} (${queryCheck.field}) from ${getClientIp(c)}.`,
+          ip: getClientIp(c),
+          userAgent: getUserAgent(c),
+          path: c.req.path,
+          method: c.req.method,
+          details: { field: queryCheck.field },
+        },
+        { env: c.env }
+      );
+      return c.json({ error: queryCheck.reason || 'Suspicious request blocked.' }, 403);
+    }
+
+    const method = c.req.method.toUpperCase();
+    const ct = (c.req.header('content-type') || '').toLowerCase();
+    if (
+      (method === 'POST' || method === 'PUT' || method === 'PATCH') &&
+      ct.includes('application/json')
+    ) {
+      try {
+        const clonedText = await c.req.raw.clone().text();
+        if (clonedText) {
+          const parsedBody = JSON.parse(clonedText) as unknown;
+          const bodyCheck = inspectPayloadForThreats(parsedBody, 'body');
+          if (!bodyCheck.safe) {
+            await reportSecurityIncident(
+              c.env.DB,
+              {
+                category: bodyCheck.category ?? 'XSS_INJECTION',
+                title: `Blocked ${bodyCheck.category === 'PHISHING_URL' ? 'phishing link' : bodyCheck.category === 'SQL_INJECTION' ? 'SQL injection' : 'script injection'} attempt`,
+                body: `Blocked suspicious payload on ${method} ${c.req.path} (field: ${bodyCheck.field}) from ${getClientIp(c)}.`,
+                ip: getClientIp(c),
+                userAgent: getUserAgent(c),
+                path: c.req.path,
+                method,
+                details: { field: bodyCheck.field, category: bodyCheck.category },
+              },
+              { env: c.env }
+            );
+            return c.json({ error: bodyCheck.reason || 'Suspicious request blocked.' }, 403);
+          }
+        }
+      } catch {
+        // Invalid JSON will be rejected cleanly with 400 by the route handler
+      }
+    }
+
     await next();
   });
 
@@ -255,9 +381,17 @@ export function createApp() {
     };
   }
 
-  // Health endpoint
+  // Health & public branding endpoints
   app.get('/health', (c) => {
     return c.json({ ok: true, service: 'fleet-secure', time: new Date().toISOString() });
+  });
+
+  app.get('/public/branding', async (c) => {
+    const settings = await getAllSettings(c.env.DB);
+    return c.json({
+      company_name: settings.company_name,
+      company_logo: settings.company_logo || '',
+    });
   });
 
   // ---------------- PREVIEW SANDBOX & ADMIN SIGNUP ----------------
@@ -521,6 +655,20 @@ export function createApp() {
           },
           { env: c.env }
         );
+        await reportSecurityIncident(
+          c.env.DB,
+          {
+            category: 'AUTH_BRUTE_FORCE',
+            title: `Repeated failed logins on "${username}"`,
+            body: `Account "${username}" hit ${MAX_LOGIN_ATTEMPTS} failed login attempts from ${ip} and is locked for ${LOCKOUT_MINUTES} minutes.`,
+            ip,
+            userAgent: ua,
+            path: c.req.path,
+            method: 'POST',
+            details: { username, attempts: nextAttempts },
+          },
+          { env: c.env }
+        );
 
         return c.json(
           {
@@ -715,6 +863,18 @@ export function createApp() {
     for (const key of allowedKeys) {
       if (body[key] === undefined) continue;
       const val = String(body[key]).trim();
+      if (key === 'company_logo') {
+        if (val !== '') {
+          if (!/^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(val)) {
+            return c.json({ error: 'Company logo must be a valid PNG, JPG, or WEBP image.' }, 400);
+          }
+          if (val.length > 450_000) {
+            return c.json({ error: 'Company logo is too large. Upload an image under 300 KB.' }, 400);
+          }
+        }
+        updates[key] = val;
+        continue;
+      }
       if (!val) {
         return c.json({ error: `Setting "${key}" cannot be empty.` }, 400);
       }
@@ -739,6 +899,16 @@ export function createApp() {
         .run();
     }
 
+    if (updates.company_name !== undefined || updates.company_logo !== undefined) {
+      const nextName = updates.company_name ?? oldSettings.company_name;
+      const nextLogo = updates.company_logo ?? oldSettings.company_logo ?? '';
+      await c.env.DB.prepare(
+        `UPDATE tenants SET name = ?, logo_data_url = ? WHERE id = 1`
+      )
+        .bind(nextName, nextLogo)
+        .run();
+    }
+
     const newSettings = await getAllSettings(c.env.DB);
 
     await recordAudit(c.env.DB, {
@@ -748,13 +918,42 @@ export function createApp() {
       action: 'SETTINGS_UPDATED',
       entity: 'settings',
       entityId: 'global',
-      oldValue: oldSettings,
-      newValue: newSettings,
+      oldValue: {
+        ...oldSettings,
+        company_logo: oldSettings.company_logo ? '[image]' : '',
+      },
+      newValue: {
+        ...newSettings,
+        company_logo: newSettings.company_logo ? '[image]' : '',
+      },
       ip: getClientIp(c),
       userAgent: getUserAgent(c),
     });
 
     return c.json({ settings: newSettings });
+  });
+
+  // ---------------- LICENSE PLATE OCR SCANNER ----------------
+  app.post('/ocr/scan-plate', requireAuth, requirePinChanged(), async (c) => {
+    const actor = c.get('user')!;
+    let body: { image?: string };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid request payload.' }, 400);
+    }
+    const outcome = await scanVehiclePlateWithGemini({
+      db: c.env.DB,
+      imageDataUrl: body.image ?? '',
+      env: c.env,
+      actor,
+      ip: getClientIp(c),
+      userAgent: getUserAgent(c),
+    });
+    if (outcome.ok === false) {
+      return c.json({ error: outcome.error }, outcome.status);
+    }
+    return c.json({ result: outcome.result });
   });
 
   // ---------------- USERS (ADMIN, SUPERVISOR, FLEET MANAGER) ----------------
@@ -1288,6 +1487,24 @@ export function createApp() {
         ip: getClientIp(c),
         userAgent: getUserAgent(c),
       });
+
+      if (!result.ok) {
+        await reportSecurityIncident(
+          c.env.DB,
+          {
+            category: 'AUDIT_TAMPER',
+            title: 'Audit trail integrity warning',
+            body: result.reason || 'Audit chain verification failed.',
+            actor,
+            ip: getClientIp(c),
+            userAgent: getUserAgent(c),
+            path: c.req.path,
+            method: 'POST',
+            details: { brokenRowId: result.brokenRowId ?? null },
+          },
+          { env: c.env }
+        );
+      }
 
       return c.json({ result });
     }
