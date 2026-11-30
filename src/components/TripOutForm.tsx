@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -241,6 +241,7 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
   const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const newVehicleSectionRef = useRef<HTMLDivElement | null>(null);
 
   // Accept linked checklist returned from ChecklistsView creation flow
   useEffect(() => {
@@ -1267,6 +1268,9 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
                 setNewVehicleSaveToDir(saveToDirectory);
                 setShowNewVehicleForm(true);
                 setError(null);
+                setTimeout(() => {
+                  newVehicleSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }, 60);
               }}
             />
 
@@ -1736,7 +1740,10 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
               </div>
 
               {showNewVehicleForm ? (
-                <div className="rounded-xl border border-cyan-300 bg-blue-50/40 p-4 space-y-3.5">
+                <div
+                  ref={newVehicleSectionRef}
+                  className="rounded-xl border border-cyan-300 bg-blue-50/40 p-4 space-y-3.5"
+                >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-bold text-blue-950">
                       Add New Vehicle for This Trip

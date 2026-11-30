@@ -379,6 +379,20 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_subhires_vehicle ON subhire_receipts(vehicle_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_subhires_checklist ON subhire_receipts(checklist_id)`,
   `CREATE INDEX IF NOT EXISTS idx_subhires_status ON subhire_receipts(status, created_at)`,
+  `CREATE TABLE IF NOT EXISTS plate_scans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+    detected_plate TEXT NOT NULL,
+    normalized_plate TEXT NOT NULL,
+    confidence TEXT NOT NULL DEFAULT 'HIGH' CHECK (confidence IN ('HIGH', 'MEDIUM', 'LOW')),
+    source TEXT NOT NULL DEFAULT 'CAMERA_AI' CHECK (source IN ('CAMERA_AI', 'MANUAL_LOOKUP')),
+    matched_vehicle_id INTEGER REFERENCES vehicles(id),
+    matched_status TEXT NOT NULL DEFAULT 'NOT_FOUND' CHECK (matched_status IN ('MATCHED', 'INACTIVE', 'NOT_FOUND')),
+    mode TEXT NOT NULL DEFAULT '',
+    scanned_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_plate_scans_plate ON plate_scans(normalized_plate, created_at)`,
 ];
 
 async function ensureSchemaTables(db: D1DatabaseLike): Promise<void> {
@@ -867,6 +881,7 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     'trips',
     'checklists',
     'subhire_receipts',
+    'plate_scans',
     'notifications',
     'audit_log',
     'settings',

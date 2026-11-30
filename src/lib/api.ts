@@ -1068,9 +1068,19 @@ export const api = {
   },
 
   // ---------------- OCR PLATE SCANNER ----------------
-  scanPlate: (image: string) =>
-    request<PlateScanResult>('/ocr/scan-plate', {
+  scanPlate: async (image: string, mode?: string): Promise<PlateScanResult> => {
+    const res = await request<{ result: PlateScanResult }>('/ocr/scan-plate', {
       method: 'POST',
-      body: JSON.stringify({ image }),
-    }),
+      body: JSON.stringify({ image, mode }),
+    });
+    return res.result;
+  },
+
+  lookupPlate: async (plate: string, mode?: string): Promise<PlateScanResult> => {
+    const res = await request<{ result: PlateScanResult }>('/ocr/lookup-plate', {
+      method: 'POST',
+      body: JSON.stringify({ plate, mode }),
+    });
+    return res.result;
+  },
 };

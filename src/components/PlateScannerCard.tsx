@@ -6,13 +6,16 @@ import {
   Plus,
   RefreshCw,
   ScanLine,
+  Search,
   Upload,
   VideoOff,
   X,
 } from 'lucide-react';
 import { ApiError, api } from '../lib/api';
 import { compressPlatePhoto } from '../lib/imageCompression';
-import type { PlateScanResult } from '../shared/types';
+import { CACHE_KEYS, readCachedEntry, type CachedVehiclesPayload } from '../lib/offlineCache';
+import { isLikelyNetworkError } from '../lib/offlineQueue';
+import { normalizeMatchReg, type PlateScanResult } from '../shared/types';
 
 export type PlateScannerMode =
   | 'HIRE_OUT'
@@ -40,6 +43,8 @@ export const PlateScannerCard: React.FC<PlateScannerCardProps> = ({
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraStarting, setCameraStarting] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [lookingUp, setLookingUp] = useState(false);
+  const [plateInput, setPlateInput] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [scanResult, setScanResult] = useState<PlateScanResult | null>(null);
   const [previewThumb, setPreviewThumb] = useState<string | null>(null);
@@ -70,8 +75,10 @@ export const PlateScannerCard: React.FC<PlateScannerCardProps> = ({
     try {
       const compressed = await compressPlatePhoto(imageBlob);
       setPreviewThumb(compressed);
-      const res = await api.scanPlate(compressed);
+      const res = await api.scanPlate(compressed, mode);
       setScanResult(res);
+      const detected = (res.normalized_plate || res.detected_plate || '').trim();
+      if (detected) setPlateInput(detected);
       if (res.matched_vehicle) {
         onMatchedVehicle(res);
       }
@@ -79,12 +86,56 @@ export const PlateScannerCard: React.FC<PlateScannerCardProps> = ({
       if (err instanceof ApiError) {
         setError(err.message);
       } else if (err instanceof Error) {
-        setError(err.message || 'Could not scan registration plate. Select manually below.');
+        setError(err.message || 'Could not scan registration plate. Use Quick Plate Lookup below or select manually.');
       } else {
-        setError('Could not scan registration plate. Select manually below.');
+        setError('Could not scan registration plate. Use Quick Plate Lookup below or select manually.');
       }
     } finally {
       setScanning(false);
+    }
+  };
+
+  const handleManualLookup = async () => {
+    const cleaned = plateInput.trim().toUpperCase().replace(/\s+/g, ' ');
+    if (normalizeMatchReg(cleaned).length < 3) {
+      setError('Enter at least 3 characters from the registration plate to match against the database.');
+      return;
+    }
+    setLookingUp(true);
+    setError(null);
+    setScanResult(null);
+    try {
+      const res = await api.lookupPlate(cleaned, mode);
+      setScanResult(res);
+      if (res.matched_vehicle) {
+        onMatchedVehicle(res);
+      }
+    } catch (err) {
+      if (isLikelyNetworkError(err)) {
+        const cached = readCachedEntry<CachedVehiclesPayload>(CACHE_KEYS.vehiclesAll)?.data.items ?? [];
+        const targetCompact = normalizeMatchReg(cleaned);
+        const found = cached.find((v) => v.active && normalizeMatchReg(v.reg_number) === targetCompact) ?? null;
+        const offlineRes: PlateScanResult = {
+          detected_plate: cleaned,
+          normalized_plate: cleaned,
+          confidence: 'HIGH',
+          notes: 'Matched from offline cached directory.',
+          matched_vehicle: found,
+          inactive_vehicle: null,
+          open_trip: null,
+          active_subhire: null,
+        };
+        setScanResult(offlineRes);
+        if (found) {
+          onMatchedVehicle(offlineRes);
+        }
+      } else if (err instanceof ApiError) {
+        setError(err.message);
+      } else {
+        setError('Could not look up that registration plate right now.');
+      }
+    } finally {
+      setLookingUp(false);
     }
   };
 
@@ -252,8 +303,8 @@ export const PlateScannerCard: React.FC<PlateScannerCardProps> = ({
         </div>
         {supportsNewVehiclePrompt && onNewVehicleChoice ? (
           <>
-            <p className="text-slate-700">
-              {plate} is not in the Vehicles Directory. Do you want to add this vehicle to the database or record it as a single-use vehicle?
+            <p className="text-slate-800 font-medium">
+              Vehicle plates not found in the database, if new, register it in the vehicle database or create this one time record
             </p>
             <div className="flex flex-wrap gap-2">
               <button
@@ -262,14 +313,14 @@ export const PlateScannerCard: React.FC<PlateScannerCardProps> = ({
                 className="cyan-glow-btn inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold"
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Add Vehicle to Database</span>
+                <span>Register in Vehicle Database</span>
               </button>
               <button
                 type="button"
                 onClick={() => onNewVehicleChoice(plate, false)}
                 className="cyan-glow-outline inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3.5 text-xs font-semibold text-blue-950"
               >
-                <span>Single-Use Record</span>
+                <span>Create One-Time Record</span>
               </button>
             </div>
           </>
@@ -277,7 +328,7 @@ export const PlateScannerCard: React.FC<PlateScannerCardProps> = ({
           <p className="text-slate-700">
             {isReturnOrRelease
               ? `${plate} is not matched to an open active vehicle in the directory. Select the active vehicle manually from the list below.`
-              : `${plate} was not found in the active Vehicles Directory.`}
+              : 'Vehicle plates not found in the database, if new, register it in the vehicle database or create this one time record.'}
           </p>
         )}
       </div>
@@ -341,6 +392,42 @@ export const PlateScannerCard: React.FC<PlateScannerCardProps> = ({
             </button>
           )}
         </div>
+      </div>
+
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <div className="relative flex-1">
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-cyan-600"
+            aria-hidden="true"
+          />
+          <input
+            type="text"
+            value={plateInput}
+            onChange={(e) => setPlateInput(e.target.value.toUpperCase())}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void handleManualLookup();
+              }
+            }}
+            placeholder="Quick Plate Lookup (e.g. AFX 4821) to match database..."
+            aria-label="Quick plate lookup registration number"
+            className="cyan-glow-input block w-full min-h-[42px] rounded-xl border border-blue-200 bg-white pl-9 pr-3 font-mono text-xs sm:text-sm uppercase text-blue-950 placeholder:font-sans placeholder:normal-case placeholder:text-slate-400"
+          />
+        </div>
+        <button
+          type="button"
+          disabled={lookingUp || scanning}
+          onClick={() => void handleManualLookup()}
+          className="cyan-glow-outline inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-cyan-300 bg-white px-4 text-xs font-semibold text-blue-950 hover:bg-cyan-50 disabled:opacity-60 shrink-0"
+        >
+          {lookingUp ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-600" aria-hidden="true" />
+          ) : (
+            <Search className="h-3.5 w-3.5 text-cyan-600" aria-hidden="true" />
+          )}
+          <span>{lookingUp ? 'Matching...' : 'Match in Database'}</span>
+        </button>
       </div>
 
       <input

@@ -450,3 +450,22 @@ CREATE INDEX IF NOT EXISTS idx_subhires_checklist ON subhire_receipts(checklist_
 -- idx_subhires_tenant is created in ensureInitialSeed after additive ALTER TABLE migration
 CREATE INDEX IF NOT EXISTS idx_subhires_status ON subhire_receipts(status, created_at);
 
+-- 20. License Plate OCR & Database Outlook History
+CREATE TABLE IF NOT EXISTS plate_scans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  detected_plate TEXT NOT NULL,
+  normalized_plate TEXT NOT NULL,
+  confidence TEXT NOT NULL DEFAULT 'HIGH' CHECK (confidence IN ('HIGH', 'MEDIUM', 'LOW')),
+  source TEXT NOT NULL DEFAULT 'CAMERA_AI' CHECK (source IN ('CAMERA_AI', 'MANUAL_LOOKUP')),
+  matched_vehicle_id INTEGER REFERENCES vehicles(id),
+  matched_status TEXT NOT NULL DEFAULT 'NOT_FOUND' CHECK (matched_status IN ('MATCHED', 'INACTIVE', 'NOT_FOUND')),
+  mode TEXT NOT NULL DEFAULT '',
+  scanned_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_plate_scans_plate ON plate_scans(normalized_plate, created_at);
+-- idx_plate_scans_tenant is created in ensureInitialSeed after additive ALTER TABLE migration
+
+

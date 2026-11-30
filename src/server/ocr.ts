@@ -52,7 +52,7 @@ export async function matchPlateInDirectory(
               ot.trip_type AS open_trip_type
        FROM vehicles v
        LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.status = 'OPEN'
-       WHERE REPLACE(UPPER(v.reg_number), ' ', '') = ?
+       WHERE REPLACE(REPLACE(REPLACE(UPPER(v.reg_number), ' ', ''), '-', ''), '.', '') = ?
        ORDER BY v.active DESC, v.id DESC
        LIMIT 5`
     )
@@ -109,9 +109,124 @@ export async function matchPlateInDirectory(
   };
 }
 
+function resolveGeminiApiKey(env: AppEnv): string {
+  const candidates = [
+    env.GEMINI_API_KEY,
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    process.env.API_KEY,
+  ];
+  for (const candidate of candidates) {
+    const trimmed = (candidate || '').trim();
+    if (trimmed && trimmed !== 'MY_GEMINI_API_KEY') {
+      return trimmed;
+    }
+  }
+  return '';
+}
+
+async function logPlateScanToDatabase(params: {
+  db: D1DatabaseLike;
+  matched: Omit<PlateScanResult, 'confidence' | 'notes'>;
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW';
+  source: 'CAMERA_AI' | 'MANUAL_LOOKUP';
+  mode?: string;
+  actor: UserPublic;
+}): Promise<void> {
+  try {
+    const status: 'MATCHED' | 'INACTIVE' | 'NOT_FOUND' = params.matched.matched_vehicle
+      ? 'MATCHED'
+      : params.matched.inactive_vehicle
+        ? 'INACTIVE'
+        : 'NOT_FOUND';
+
+    await params.db
+      .prepare(
+        `INSERT INTO plate_scans (
+          tenant_id, detected_plate, normalized_plate, confidence, source,
+          matched_vehicle_id, matched_status, mode, scanned_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        params.actor.tenant_id ?? 1,
+        params.matched.detected_plate || '',
+        params.matched.normalized_plate || '',
+        params.confidence,
+        params.source,
+        params.matched.matched_vehicle?.id ?? params.matched.inactive_vehicle?.id ?? null,
+        status,
+        String(params.mode || '').slice(0, 40),
+        params.actor.id
+      )
+      .run();
+  } catch (err) {
+    console.warn('Could not persist plate_scans history:', err);
+  }
+}
+
+export async function lookupVehiclePlateInDb(params: {
+  db: D1DatabaseLike;
+  plate: string;
+  mode?: string;
+  actor: UserPublic;
+  ip?: string;
+  userAgent?: string;
+}): Promise<
+  | { ok: true; result: PlateScanResult }
+  | { ok: false; status: 400; error: string }
+> {
+  const normalized = normalizePlateString(params.plate || '');
+  const compact = compactPlateKey(normalized);
+  if (!compact || compact.length < 3) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Enter at least 3 letters or numbers from the registration plate to check the database.',
+    };
+  }
+
+  const matched = await matchPlateInDirectory(params.db, normalized);
+
+  await logPlateScanToDatabase({
+    db: params.db,
+    matched,
+    confidence: 'HIGH',
+    source: 'MANUAL_LOOKUP',
+    mode: params.mode,
+    actor: params.actor,
+  });
+
+  await recordAudit(params.db, {
+    userId: params.actor.id,
+    username: params.actor.username,
+    userRole: params.actor.role,
+    action: 'PLATE_DB_LOOKUP',
+    entity: 'vehicles',
+    entityId: matched.matched_vehicle?.id ?? matched.normalized_plate,
+    newValue: {
+      detected_plate: matched.detected_plate,
+      matched_vehicle_id: matched.matched_vehicle?.id ?? null,
+      matched_reg: matched.matched_vehicle?.reg_number ?? null,
+      mode: params.mode ?? '',
+    },
+    ip: params.ip,
+    userAgent: params.userAgent,
+  });
+
+  return {
+    ok: true,
+    result: {
+      ...matched,
+      confidence: 'HIGH',
+      notes: '',
+    },
+  };
+}
+
 export async function scanVehiclePlateWithGemini(params: {
   db: D1DatabaseLike;
   imageDataUrl: string;
+  mode?: string;
   env: AppEnv;
   actor: UserPublic;
   ip?: string;
@@ -137,12 +252,13 @@ export async function scanVehiclePlateWithGemini(params: {
     };
   }
 
-  const rawKey = (params.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY || '').trim();
-  if (!rawKey || rawKey === 'MY_GEMINI_API_KEY') {
+  const rawKey = resolveGeminiApiKey(params.env);
+  if (!rawKey) {
     return {
       ok: false,
       status: 503,
-      error: 'Automatic plate recognition is not configured on the server yet. Select or enter the registration manually.',
+      error:
+        'AI camera plate reading needs GEMINI_API_KEY in Settings > Secrets. You can still type the plate in Quick Plate Lookup below to match or register it in the database.',
     };
   }
 
@@ -216,14 +332,41 @@ export async function scanVehiclePlateWithGemini(params: {
     notes = typeof parsed.notes === 'string' ? parsed.notes.slice(0, 200) : '';
   } catch (err) {
     console.error('Gemini plate scan failed:', err);
+    const errMsg = err instanceof Error ? err.message : String(err);
+    if (/PERMISSION_DENIED|API_KEY_INVALID|403|401/i.test(errMsg)) {
+      return {
+        ok: false,
+        status: 502,
+        error:
+          'The server Gemini API key was rejected. Check GEMINI_API_KEY in Settings > Secrets, or type the plate below to check the database.',
+      };
+    }
+    if (/RESOURCE_EXHAUSTED|429/i.test(errMsg)) {
+      return {
+        ok: false,
+        status: 502,
+        error:
+          'Plate recognition quota temporarily exceeded. Wait a moment or type the plate below to check the database.',
+      };
+    }
     return {
       ok: false,
       status: 502,
-      error: 'Could not read the plate image right now. Try taking a clearer photo or select the vehicle manually.',
+      error:
+        'Could not read the plate image right now. Try taking a clearer photo or type the plate below to match it in the database.',
     };
   }
 
   const matched = await matchPlateInDirectory(params.db, detectedRaw);
+
+  await logPlateScanToDatabase({
+    db: params.db,
+    matched,
+    confidence,
+    source: 'CAMERA_AI',
+    mode: params.mode,
+    actor: params.actor,
+  });
 
   await recordAudit(params.db, {
     userId: params.actor.id,
@@ -237,6 +380,7 @@ export async function scanVehiclePlateWithGemini(params: {
       confidence,
       matched_vehicle_id: matched.matched_vehicle?.id ?? null,
       matched_reg: matched.matched_vehicle?.reg_number ?? null,
+      mode: params.mode ?? '',
     },
     ip: params.ip,
     userAgent: params.userAgent,

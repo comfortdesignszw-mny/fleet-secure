@@ -21,7 +21,7 @@ import {
   type DemoSeedCounts,
 } from './seed';
 import { notifyManagersInApp, registerNotificationRoutes } from './notifications';
-import { scanVehiclePlateWithGemini } from './ocr';
+import { lookupVehiclePlateInDb, scanVehiclePlateWithGemini } from './ocr';
 import { registerMaintenanceRoutes } from './maintenance';
 import { registerReportRoutes } from './reports';
 import {
@@ -936,7 +936,7 @@ export function createApp() {
   // ---------------- LICENSE PLATE OCR SCANNER ----------------
   app.post('/ocr/scan-plate', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
-    let body: { image?: string };
+    let body: { image?: string; mode?: string };
     try {
       body = await c.req.json();
     } catch {
@@ -945,7 +945,30 @@ export function createApp() {
     const outcome = await scanVehiclePlateWithGemini({
       db: c.env.DB,
       imageDataUrl: body.image ?? '',
+      mode: body.mode,
       env: c.env,
+      actor,
+      ip: getClientIp(c),
+      userAgent: getUserAgent(c),
+    });
+    if (outcome.ok === false) {
+      return c.json({ error: outcome.error }, outcome.status);
+    }
+    return c.json({ result: outcome.result });
+  });
+
+  app.post('/ocr/lookup-plate', requireAuth, requirePinChanged(), async (c) => {
+    const actor = c.get('user')!;
+    let body: { plate?: string; mode?: string };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid request payload.' }, 400);
+    }
+    const outcome = await lookupVehiclePlateInDb({
+      db: c.env.DB,
+      plate: body.plate ?? '',
+      mode: body.mode,
       actor,
       ip: getClientIp(c),
       userAgent: getUserAgent(c),
