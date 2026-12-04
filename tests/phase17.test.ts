@@ -661,3 +661,147 @@ test('Multi-tenant Admin Sign Up creates isolated companies with strict server-s
   );
   assert.equal(crossTrip.status, 400);
 });
+
+test('Company logo immediate partial PUT persists to DB across app restarts and isolates per tenant', async () => {
+  const { db, env } = createTestEnv();
+  const app1 = createApp();
+
+  const TINY_PNG =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+  const TINY_WEBP =
+    'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+
+  const signupA = await app1.fetch(
+    new Request('http://localhost/api/auth/signup-admin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        company_name: 'Logo Alpha Corp',
+        full_name: 'Logo Admin A',
+        username: 'logo.alpha',
+        pin: '4321',
+      }),
+    }),
+    env
+  );
+  assert.equal(signupA.status, 201);
+  const resA = (await signupA.json()) as { tenant: { id: number } };
+  const cookieA = (signupA.headers.get('set-cookie') || '').split(';')[0];
+
+  const signupB = await app1.fetch(
+    new Request('http://localhost/api/auth/signup-admin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        company_name: 'Logo Beta Ltd',
+        full_name: 'Logo Admin B',
+        username: 'logo.beta',
+        pin: '8765',
+      }),
+    }),
+    env
+  );
+  assert.equal(signupB.status, 201);
+  const resB = (await signupB.json()) as { tenant: { id: number } };
+  const cookieB = (signupB.headers.get('set-cookie') || '').split(';')[0];
+
+  // Oversized logo rejected cleanly with 400
+  const oversized = `data:image/png;base64,${'A'.repeat(600_050)}`;
+  const oversizedRes = await app1.fetch(
+    new Request('http://localhost/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieA },
+      body: JSON.stringify({ company_logo: oversized }),
+    }),
+    env
+  );
+  assert.equal(oversizedRes.status, 400);
+
+  // Partial logo-only update for Tenant A (as triggered immediately on upload)
+  const uploadA = await app1.fetch(
+    new Request('http://localhost/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieA },
+      body: JSON.stringify({ company_logo: TINY_PNG }),
+    }),
+    env
+  );
+  assert.equal(uploadA.status, 200);
+  const uploadABody = (await uploadA.json()) as {
+    settings: { company_name: string; company_logo: string };
+    syncedAt?: string;
+  };
+  assert.equal(uploadABody.settings.company_name, 'Logo Alpha Corp');
+  assert.equal(uploadABody.settings.company_logo, TINY_PNG);
+  assert.ok(uploadABody.syncedAt);
+
+  // Upload distinct WEBP logo for Tenant B
+  const uploadB = await app1.fetch(
+    new Request('http://localhost/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieB },
+      body: JSON.stringify({ company_logo: TINY_WEBP }),
+    }),
+    env
+  );
+  assert.equal(uploadB.status, 200);
+
+  // Simulate server restart / fresh app instance reading the same DB
+  const app2 = createApp();
+  const reloadARes = await app2.fetch(
+    new Request('http://localhost/api/settings', { headers: { Cookie: cookieA } }),
+    env
+  );
+  assert.equal(reloadARes.status, 200);
+  const reloadA = (await reloadARes.json()) as {
+    settings: { company_name: string; company_logo: string };
+  };
+  assert.equal(reloadA.settings.company_name, 'Logo Alpha Corp');
+  assert.equal(reloadA.settings.company_logo, TINY_PNG);
+
+  const reloadBRes = await app2.fetch(
+    new Request('http://localhost/api/settings', { headers: { Cookie: cookieB } }),
+    env
+  );
+  assert.equal(reloadBRes.status, 200);
+  const reloadB = (await reloadBRes.json()) as {
+    settings: { company_name: string; company_logo: string };
+  };
+  assert.equal(reloadB.settings.company_name, 'Logo Beta Ltd');
+  assert.equal(reloadB.settings.company_logo, TINY_WEBP);
+
+  // If settings.company_logo row is absent for a tenant, tenants.logo_data_url backfills cleanly
+  await db
+    .prepare("DELETE FROM settings WHERE tenant_id = ? AND key = 'company_logo'")
+    .bind(resA.tenant.id)
+    .run();
+  const backfillRes = await app2.fetch(
+    new Request('http://localhost/api/settings', { headers: { Cookie: cookieA } }),
+    env
+  );
+  assert.equal(backfillRes.status, 200);
+  const backfillData = (await backfillRes.json()) as { settings: { company_logo: string } };
+  assert.equal(backfillData.settings.company_logo, TINY_PNG);
+
+  // Clearing logo for Tenant B clears DB + tenants row without touching Tenant A
+  const removeB = await app2.fetch(
+    new Request('http://localhost/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieB },
+      body: JSON.stringify({ company_logo: '' }),
+    }),
+    env
+  );
+  assert.equal(removeB.status, 200);
+  const tenantBRow = await db
+    .prepare('SELECT logo_data_url FROM tenants WHERE id = ?')
+    .bind(resB.tenant.id)
+    .first<{ logo_data_url: string }>();
+  assert.equal(tenantBRow?.logo_data_url, '');
+
+  const checkAStillIntact = (await (
+    await app2.fetch(new Request('http://localhost/api/public/branding', { headers: { Cookie: cookieA } }), env)
+  ).json()) as { company_logo: string };
+  assert.equal(checkAStillIntact.company_logo, TINY_PNG);
+});
+

@@ -134,8 +134,22 @@ async function getAllSettings(db: D1DatabaseLike, tenantId = 1): Promise<AppSett
     .bind(tenantId)
     .all<{ key: string; value: string }>();
   const merged: Record<string, string> = { ...DEFAULT_SETTINGS };
+  let hasLogoRow = false;
+  let hasNameRow = false;
   for (const row of results) {
     merged[row.key] = row.value;
+    if (row.key === 'company_logo') hasLogoRow = true;
+    if (row.key === 'company_name') hasNameRow = true;
+  }
+  if (!hasLogoRow || !hasNameRow) {
+    const tRow = await db
+      .prepare('SELECT name, logo_data_url FROM tenants WHERE id = ?')
+      .bind(tenantId)
+      .first<{ name: string; logo_data_url: string }>();
+    if (tRow) {
+      if (!hasNameRow && tRow.name) merged.company_name = tRow.name;
+      if (!hasLogoRow && tRow.logo_data_url) merged.company_logo = tRow.logo_data_url;
+    }
   }
   return merged as unknown as AppSettings;
 }
@@ -977,8 +991,8 @@ export function createApp() {
           if (!/^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(val)) {
             return c.json({ error: 'Company logo must be a valid PNG, JPG, or WEBP image.' }, 400);
           }
-          if (val.length > 450_000) {
-            return c.json({ error: 'Company logo is too large. Upload an image under 300 KB.' }, 400);
+          if (val.length > 600_000) {
+            return c.json({ error: 'Company logo is too large. Upload an image under 450 KB.' }, 400);
           }
         }
         updates[key] = val;
@@ -1040,7 +1054,7 @@ export function createApp() {
       userAgent: getUserAgent(c),
     });
 
-    return c.json({ settings: newSettings });
+    return c.json({ settings: newSettings, syncedAt: new Date().toISOString() });
   });
 
   // ---------------- USERS (ADMIN, SUPERVISOR, FLEET MANAGER) ----------------

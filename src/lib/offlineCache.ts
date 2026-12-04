@@ -196,6 +196,7 @@ export const CACHE_KEYS = {
   notifications: 'notifications_recent',
   notificationRecipients: 'notification_recipients',
   staffUsers: 'staff_users_all',
+  settingsGeneral: 'settings_general',
   checklistsAll: 'checklists_all',
   checklistTemplates: 'checklist_templates_active',
   subhiresActive: 'subhires_active',
@@ -408,7 +409,12 @@ export async function warmOfflineCaches(
           });
         })
         .catch(() => undefined),
-      api.getSettings().catch(() => undefined),
+      api
+        .getSettings()
+        .then((res) => {
+          writeCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral, res.settings);
+        })
+        .catch(() => undefined),
       api
         .getFleetMaintenanceOverview()
         .then((overview) => {

@@ -42,9 +42,11 @@ import type {
   VehicleServiceDueSummary,
 } from '../shared/types';
 import {
+  CACHE_KEYS,
   clearTenantCachesAndDrafts,
   computeCacheScope,
   setActiveCacheScope,
+  writeCachedEntry,
 } from './offlineCache';
 import { notifyMaintenanceUpdated, requestNotificationsRefresh } from './pushNotifications';
 
@@ -349,15 +351,17 @@ export const api = {
   getSettings: async () => {
     const res = await request<{ settings: AppSettings }>('/settings');
     setCachedSettings(res.settings);
+    writeCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral, res.settings);
     return res;
   },
 
   updateSettings: async (settings: Partial<AppSettings>) => {
-    const res = await request<{ settings: AppSettings }>('/settings', {
+    const res = await request<{ settings: AppSettings; syncedAt?: string }>('/settings', {
       method: 'PUT',
       body: JSON.stringify(settings),
     });
     setCachedSettings(res.settings);
+    writeCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral, res.settings);
     return res;
   },
 

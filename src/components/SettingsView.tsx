@@ -1,11 +1,16 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Bell,
   BellRing,
+  CheckCircle2,
+  Cloud,
   ImagePlus,
   KeyRound,
+  Loader2,
   Plus,
+  RefreshCw,
   Search,
   ShieldAlert,
   Trash2,
@@ -18,7 +23,7 @@ import {
 } from 'lucide-react';
 import { en } from '../i18n/en';
 import { api, ApiError, getCachedSettings } from '../lib/api';
-import { compressCompanyLogo } from '../lib/imageCompression';
+import { compressCompanyLogoDetailed } from '../lib/imageCompression';
 import {
   CACHE_KEYS,
   ONLINE_RECONNECTED_EVENT,
@@ -106,18 +111,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // Settings state (cache-first synchronous hydration)
   const [settings, setSettings] = useState<AppSettings>(
     () =>
-      readCachedEntry<AppSettings>('settings_general')?.data ??
+      readCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral)?.data ??
       getCachedSettings() ??
       DEFAULT_SETTINGS
   );
   const [loadingSettings, setLoadingSettings] = useState(
     () =>
       !(
-        readCachedEntry<AppSettings>('settings_general')?.data ?? getCachedSettings()
+        readCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral)?.data ?? getCachedSettings()
       )
   );
   const [savingSettings, setSavingSettings] = useState(false);
   const [logoProcessing, setLogoProcessing] = useState(false);
+  const [logoDragging, setLogoDragging] = useState(false);
+  const [logoSyncState, setLogoSyncState] = useState<
+    'idle' | 'processing' | 'syncing' | 'synced' | 'pending' | 'error'
+  >(() => {
+    const initial =
+      readCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral)?.data ?? getCachedSettings();
+    return initial?.company_logo ? 'synced' : 'idle';
+  });
+  const [pendingLogoSync, setPendingLogoSync] = useState<string | null>(null);
+  const [logoMeta, setLogoMeta] = useState<{
+    width?: number;
+    height?: number;
+    approximateBytes: number;
+    mimeType: string;
+  } | null>(null);
+  const lastSyncedLogoRef = useRef<string>(
+    (readCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral)?.data ?? getCachedSettings())
+      ?.company_logo ?? ''
+  );
   const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
   const [settingsErr, setSettingsErr] = useState<string | null>(null);
 
@@ -214,10 +238,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setLoadingSettings(false);
       return;
     }
-    const cachedEntry = readCachedEntry<AppSettings>('settings_general');
+    const cachedEntry = readCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral);
     const cachedFallback = cachedEntry?.data ?? getCachedSettings();
     if (cachedFallback) {
       setSettings(cachedFallback);
+      lastSyncedLogoRef.current = cachedFallback.company_logo || '';
       setLoadingSettings(false);
     } else {
       setLoadingSettings(true);
@@ -226,7 +251,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const res = await api.getSettings();
       setSettings(res.settings);
-      writeCachedEntry<AppSettings>('settings_general', res.settings);
+      lastSyncedLogoRef.current = res.settings.company_logo || '';
+      setLogoSyncState(res.settings.company_logo ? 'synced' : 'idle');
+      writeCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral, res.settings);
+      onSettingsChanged?.(res.settings);
     } catch (err) {
       const offline =
         (typeof navigator !== 'undefined' && navigator.onLine === false) ||
@@ -242,7 +270,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     } finally {
       setLoadingSettings(false);
     }
-  }, [canLoadAdminData]);
+  }, [canLoadAdminData, onSettingsChanged]);
 
   useEffect(() => {
     void loadGeneralSettings();
@@ -341,10 +369,75 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   }, [tab, canLoadAdminData, loadRecipients]);
 
+  const syncLogoToCloud = useCallback(
+    async (
+      logoDataUrl: string,
+      meta?: {
+        width?: number;
+        height?: number;
+        approximateBytes: number;
+        mimeType: string;
+      }
+    ) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setPendingLogoSync(logoDataUrl);
+        setLogoSyncState('pending');
+        setSettingsErr(
+          'Offline right now — logo preview is ready and will sync automatically once your connection returns.'
+        );
+        return;
+      }
+
+      setLogoSyncState('syncing');
+      setSettingsErr(null);
+      try {
+        const res = await api.updateSettings({ company_logo: logoDataUrl });
+        const confirmedLogo = res.settings.company_logo || '';
+        lastSyncedLogoRef.current = confirmedLogo;
+        setPendingLogoSync(null);
+        setSettings((prev) => ({ ...prev, company_logo: confirmedLogo }));
+        if (meta && confirmedLogo) {
+          setLogoMeta(meta);
+        } else if (!confirmedLogo) {
+          setLogoMeta(null);
+        }
+        setLogoSyncState(confirmedLogo ? 'synced' : 'idle');
+        setSettingsMsg(
+          confirmedLogo
+            ? 'Company logo uploaded and synced to the cloud database.'
+            : 'Company logo removed from the cloud database.'
+        );
+        onSettingsChanged?.(res.settings);
+      } catch (err) {
+        if (isLikelyNetworkError(err)) {
+          setPendingLogoSync(logoDataUrl);
+          setLogoSyncState('pending');
+          setSettingsErr(
+            'Could not reach the cloud database to save the logo. Click Retry Cloud Sync once connected.'
+          );
+        } else {
+          setPendingLogoSync(null);
+          setSettings((prev) => ({ ...prev, company_logo: lastSyncedLogoRef.current }));
+          setLogoSyncState('error');
+          setSettingsErr(
+            err instanceof ApiError ? err.message : 'Could not save company logo to the cloud database.'
+          );
+        }
+      }
+    },
+    [onSettingsChanged]
+  );
+
   useEffect(() => {
     if (!canLoadStaffData) return;
     const handleReconnect = () => {
-      if (canLoadAdminData) void loadGeneralSettings();
+      if (canLoadAdminData) {
+        if (pendingLogoSync !== null) {
+          void syncLogoToCloud(pendingLogoSync, logoMeta ?? undefined);
+        } else {
+          void loadGeneralSettings();
+        }
+      }
       if (tab === 'users') void loadUsers();
       if (tab === 'recipients' && canLoadAdminData) void loadRecipients();
     };
@@ -354,7 +447,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       window.removeEventListener(ONLINE_RECONNECTED_EVENT, handleReconnect);
       window.removeEventListener(OFFLINE_SYNCED_EVENT, handleReconnect);
     };
-  }, [canLoadStaffData, canLoadAdminData, tab, loadGeneralSettings, loadUsers, loadRecipients]);
+  }, [
+    canLoadStaffData,
+    canLoadAdminData,
+    tab,
+    pendingLogoSync,
+    logoMeta,
+    syncLogoToCloud,
+    loadGeneralSettings,
+    loadUsers,
+    loadRecipients,
+  ]);
 
   const handleAddRecipient = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -563,20 +666,57 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     </div>
   );
 
+  const processAndSyncLogoFile = async (file: File) => {
+    if (file.type && !file.type.startsWith('image/')) {
+      setSettingsErr('Please choose an image file (PNG, JPG, WEBP, GIF, or SVG).');
+      setLogoSyncState('error');
+      return;
+    }
+    setLogoProcessing(true);
+    setLogoSyncState('processing');
+    setSettingsErr(null);
+    setSettingsMsg(null);
+    try {
+      const compressed = await compressCompanyLogoDetailed(file);
+      const nextMeta = {
+        width: compressed.width,
+        height: compressed.height,
+        approximateBytes: compressed.approximateBytes,
+        mimeType: compressed.mimeType,
+      };
+      setLogoMeta(nextMeta);
+      setSettings((prev) => ({ ...prev, company_logo: compressed.dataUrl }));
+      setLogoProcessing(false);
+      await syncLogoToCloud(compressed.dataUrl, nextMeta);
+    } catch (err) {
+      setLogoProcessing(false);
+      setLogoSyncState('error');
+      setSettingsErr(err instanceof Error ? err.message : 'Could not process logo image.');
+    }
+  };
+
   const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setLogoProcessing(true);
-    setSettingsErr(null);
-    try {
-      const compressed = await compressCompanyLogo(file);
-      setSettings((prev) => ({ ...prev, company_logo: compressed }));
-    } catch (err) {
-      setSettingsErr(err instanceof Error ? err.message : 'Could not process logo image.');
-    } finally {
-      setLogoProcessing(false);
-    }
+    await processAndSyncLogoFile(file);
+  };
+
+  const handleLogoDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setLogoDragging(false);
+    if (logoProcessing || logoSyncState === 'syncing') return;
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    await processAndSyncLogoFile(file);
+  };
+
+  const handleRemoveLogo = async () => {
+    if (logoProcessing || logoSyncState === 'syncing') return;
+    setSettingsMsg(null);
+    setSettings((prev) => ({ ...prev, company_logo: '' }));
+    await syncLogoToCloud('');
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -587,8 +727,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const res = await api.updateSettings(settings);
       setSettings(res.settings);
-      writeCachedEntry<AppSettings>('settings_general', res.settings);
-      setSettingsMsg('System settings saved and logged to the audit trail.');
+      lastSyncedLogoRef.current = res.settings.company_logo || '';
+      setPendingLogoSync(null);
+      setLogoSyncState(res.settings.company_logo ? 'synced' : 'idle');
+      writeCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral, res.settings);
+      setSettingsMsg('System settings saved and synced to the cloud database.');
       onSettingsChanged?.(res.settings);
     } catch (err) {
       setSettingsErr(err instanceof ApiError ? err.message : 'Could not save settings.');
@@ -881,53 +1024,152 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             ) : (
               <div className="space-y-5">
-                {/* Company Logo Upload */}
-                <div className="rounded-xl border border-blue-100 bg-blue-50/40 p-4 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex items-center gap-3.5">
-                    <div className="h-16 w-16 rounded-xl border border-blue-200 bg-white flex items-center justify-center overflow-hidden shrink-0 shadow-xs">
+                {/* Company Logo Upload & Immediate Cloud Sync */}
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!logoDragging) setLogoDragging(true);
+                  }}
+                  onDragLeave={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setLogoDragging(false);
+                  }}
+                  onDrop={(e) => void handleLogoDrop(e)}
+                  className={`rounded-xl border transition-colors p-4 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between ${
+                    logoDragging
+                      ? 'border-cyan-500 bg-cyan-50/70'
+                      : 'border-blue-200/80 bg-blue-50/35'
+                  }`}
+                >
+                  <div className="flex items-start sm:items-center gap-4 min-w-0">
+                    <div
+                      className="h-20 w-20 rounded-xl border border-blue-200 bg-white flex items-center justify-center overflow-hidden shrink-0 shadow-xs"
+                      style={{
+                        backgroundImage:
+                          'linear-gradient(45deg, #f8fafc 25%, transparent 25%), linear-gradient(-45deg, #f8fafc 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #f8fafc 75%), linear-gradient(-45deg, transparent 75%, #f8fafc 75%)',
+                        backgroundSize: '12px 12px',
+                        backgroundPosition: '0 0, 0 6px, 6px -6px, -6px 0',
+                      }}
+                    >
                       {settings.company_logo ? (
                         <img
                           src={settings.company_logo}
                           alt={`${settings.company_name || 'Company'} logo preview`}
                           referrerPolicy="no-referrer"
-                          className="h-full w-full object-contain p-1"
+                          className="h-full w-full object-contain p-1.5"
                         />
                       ) : (
-                        <ImagePlus className="h-7 w-7 text-blue-400" aria-hidden="true" />
+                        <ImagePlus className="h-8 w-8 text-blue-400" aria-hidden="true" />
                       )}
                     </div>
-                    <div>
+                    <div className="min-w-0 space-y-1">
                       <div className="text-sm font-semibold text-blue-950">Company Brand Logo</div>
-                      <p className="text-xs text-slate-600">
-                        Displayed on the sign-in screen, app header, checklists, and exported reports. PNG, JPG, or WEBP.
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        Drag &amp; drop an image here or browse from your device. Automatically optimized &amp; synced to the cloud database for the sign-in screen, header, checklists, and exported reports.
                       </p>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs pt-0.5">
+                        {logoSyncState === 'processing' && (
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-blue-800">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-600" aria-hidden="true" />
+                            Optimizing logo image...
+                          </span>
+                        )}
+                        {logoSyncState === 'syncing' && (
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-blue-800">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-600" aria-hidden="true" />
+                            Syncing logo to cloud database...
+                          </span>
+                        )}
+                        {logoSyncState === 'synced' && settings.company_logo && (
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            Synced to cloud database
+                          </span>
+                        )}
+                        {logoSyncState === 'pending' && (
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-amber-800">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            Pending cloud sync
+                          </span>
+                        )}
+                        {logoSyncState === 'error' && (
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-red-700">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            Cloud sync failed
+                          </span>
+                        )}
+                        {logoSyncState === 'idle' && !settings.company_logo && (
+                          <span className="inline-flex items-center gap-1.5 text-slate-500">
+                            <Cloud className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            PNG, JPG, WEBP, GIF, or SVG (auto-resized up to 512px)
+                          </span>
+                        )}
+                        {settings.company_logo && (
+                          <>
+                            <span aria-hidden="true" className="text-slate-300">·</span>
+                            <span className="font-mono tabular-nums text-slate-600">
+                              {logoMeta?.width && logoMeta?.height
+                                ? `${logoMeta.width}×${logoMeta.height}px · `
+                                : ''}
+                              {Math.max(
+                                1,
+                                Math.round(
+                                  (logoMeta?.approximateBytes ??
+                                    Math.round(((settings.company_logo.split(',')[1]?.length ?? 0) * 3) / 4)) /
+                                    1024
+                                )
+                              )}{' '}
+                              KB
+                            </span>
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <label className="cyan-glow-outline inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl border border-blue-200 bg-white px-4 text-xs font-semibold text-blue-900">
-                      <Upload className="h-4 w-4 text-cyan-600" aria-hidden="true" />
+                    <label
+                      className={`cyan-glow-outline inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl border border-blue-200 bg-white px-4 text-xs font-semibold text-blue-900 whitespace-nowrap ${
+                        logoProcessing || logoSyncState === 'syncing' ? 'opacity-60 pointer-events-none' : ''
+                      }`}
+                    >
+                      <Upload className="h-4 w-4 text-cyan-600 shrink-0" aria-hidden="true" />
                       <span>
                         {logoProcessing
-                          ? 'Compressing...'
-                          : settings.company_logo
-                            ? 'Change Logo'
-                            : 'Upload Logo'}
+                          ? 'Optimizing...'
+                          : logoSyncState === 'syncing'
+                            ? 'Syncing...'
+                            : settings.company_logo
+                              ? 'Change Logo'
+                              : 'Upload Logo'}
                       </span>
                       <input
                         type="file"
-                        accept="image/png,image/jpeg,image/webp"
+                        accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,image/*"
                         onChange={handleLogoFileChange}
-                        disabled={logoProcessing}
+                        disabled={logoProcessing || logoSyncState === 'syncing'}
                         className="sr-only"
                       />
                     </label>
+                    {pendingLogoSync !== null && logoSyncState === 'pending' && (
+                      <button
+                        type="button"
+                        onClick={() => void syncLogoToCloud(pendingLogoSync, logoMeta ?? undefined)}
+                        className="cyan-glow-btn inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold whitespace-nowrap"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Retry Cloud Sync</span>
+                      </button>
+                    )}
                     {settings.company_logo && (
                       <button
                         type="button"
-                        onClick={() => setSettings({ ...settings, company_logo: '' })}
-                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 text-xs font-semibold text-red-700 hover:bg-red-100"
+                        disabled={logoProcessing || logoSyncState === 'syncing'}
+                        onClick={() => void handleRemoveLogo()}
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-60 whitespace-nowrap"
                       >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <span>Remove</span>
                       </button>
                     )}
