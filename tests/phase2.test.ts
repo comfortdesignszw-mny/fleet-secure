@@ -236,6 +236,17 @@ test('Vehicles and Drivers CRUD, auto class mapping, derived status, and RBAC', 
     env
   );
   const drvList = (await drvListRes.json()) as { items: Driver[]; expiringCount: number };
-  assert.equal(drvList.expiringCount, 1);
+  assert.equal(drvList.expiringCount, 0);
+  assert.equal(drvList.items[0].full_name, 'Tendai Moyo');
   assert.equal(drvList.items[0].derived_status, 'Out on Hire');
+  assert.equal(drvList.items[0].phone, '');
+  assert.equal(drvList.items[0].licence_number, null);
+
+  const supDrvListRes = await app.fetch(
+    new Request('http://localhost/api/drivers', { headers: { Cookie: supCookie } }),
+    env
+  );
+  const supDrvList = (await supDrvListRes.json()) as { items: Driver[]; expiringCount: number };
+  assert.equal(supDrvList.expiringCount, 1);
+  assert.equal(supDrvList.items[0].licence_number, 'ZW-12345');
 });

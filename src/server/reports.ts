@@ -50,9 +50,10 @@ function toHarareDateStr(isoString: string): string {
   }).format(dt);
 }
 
-async function loadSettings(db: D1DatabaseLike): Promise<AppSettings> {
+async function loadSettings(db: D1DatabaseLike, tenantId: number): Promise<AppSettings> {
   const { results } = await db
-    .prepare('SELECT key, value FROM settings')
+    .prepare('SELECT key, value FROM settings WHERE tenant_id = ?')
+    .bind(tenantId)
     .all<{ key: string; value: string }>();
   const merged: Record<string, string> = { ...DEFAULT_SETTINGS };
   for (const row of results) {
@@ -86,9 +87,10 @@ async function buildReportDataset(
   db: D1DatabaseLike,
   type: ReportType,
   fromParam: string,
-  toParam: string
+  toParam: string,
+  tenantId: number
 ): Promise<BuiltReport> {
-  const settings = await loadSettings(db);
+  const settings = await loadSettings(db, tenantId);
   const from = /^\d{4}-\d{2}-\d{2}$/.test(fromParam) ? fromParam : null;
   const to = /^\d{4}-\d{2}-\d{2}$/.test(toParam) ? toParam : null;
   const generatedAt = formatHarareTime(new Date().toISOString());
@@ -129,15 +131,16 @@ async function buildReportDataset(
       LEFT JOIN trip_in tin ON tin.trip_id = t.id
       LEFT JOIN checklists chk ON chk.id = COALESCE(t.checklist_id, (
         SELECT c2.id FROM checklists c2
-        WHERE c2.trip_id = t.id AND c2.deleted_at IS NULL
+        WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL
         ORDER BY c2.id DESC LIMIT 1
       )) AND chk.deleted_at IS NULL
+      WHERE t.tenant_id = ?
     `;
-    const params: unknown[] = [];
+    const params: unknown[] = [tenantId];
     if (type === 'hires') {
-      sql += " WHERE t.trip_type = 'HIRE'";
+      sql += " AND t.trip_type = 'HIRE'";
     } else if (type === 'errands') {
-      sql += " WHERE t.trip_type = 'ERRAND'";
+      sql += " AND t.trip_type = 'ERRAND'";
     }
     sql += ' ORDER BY t.id DESC';
 
@@ -242,14 +245,16 @@ async function buildReportDataset(
       .prepare(
         `SELECT v.*,
                 ot.trip_type AS open_trip_type,
-                (SELECT COUNT(*) FROM trips t WHERE t.vehicle_id = v.id) AS trip_count,
+                (SELECT COUNT(*) FROM trips t WHERE t.vehicle_id = v.id AND t.tenant_id = v.tenant_id) AS trip_count,
                 (SELECT COALESCE(SUM(tin.total_mileage), 0)
                  FROM trips t JOIN trip_in tin ON tin.trip_id = t.id
-                 WHERE t.vehicle_id = v.id) AS total_trip_mileage
+                 WHERE t.vehicle_id = v.id AND t.tenant_id = v.tenant_id) AS total_trip_mileage
          FROM vehicles v
          LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.status = 'OPEN'
+         WHERE v.tenant_id = ?
          ORDER BY v.active DESC, v.reg_number ASC`
       )
+      .bind(tenantId)
       .all<Record<string, unknown>>();
 
     let activeCount = 0;
@@ -301,11 +306,13 @@ async function buildReportDataset(
       .prepare(
         `SELECT d.*,
                 ot.trip_type AS open_trip_type,
-                (SELECT COUNT(*) FROM trips t WHERE t.driver_id = d.id) AS trip_count
+                (SELECT COUNT(*) FROM trips t WHERE t.driver_id = d.id AND t.tenant_id = d.tenant_id) AS trip_count
          FROM drivers d
          LEFT JOIN trips ot ON ot.driver_id = d.id AND ot.status = 'OPEN'
+         WHERE d.tenant_id = ?
          ORDER BY d.active DESC, d.full_name ASC`
       )
+      .bind(tenantId)
       .all<Record<string, unknown>>();
 
     let activeCount = 0;
@@ -364,9 +371,10 @@ async function buildReportDataset(
          FROM checklists c
          LEFT JOIN users cu ON cu.id = c.created_by
          LEFT JOIN users ru ON ru.id = c.returned_by
-         WHERE c.deleted_at IS NULL
+         WHERE c.tenant_id = ? AND c.deleted_at IS NULL
          ORDER BY c.id DESC`
       )
+      .bind(tenantId)
       .all<Record<string, unknown>>();
 
     let openCount = 0;
@@ -427,7 +435,8 @@ async function buildReportDataset(
     summary['With Inspection Differences'] = diffCount;
   } else if (type === 'audit_log') {
     const { results } = await db
-      .prepare(`SELECT * FROM audit_log ORDER BY id DESC LIMIT 1000`)
+      .prepare(`SELECT * FROM audit_log WHERE tenant_id = ? ORDER BY id DESC LIMIT 1000`)
+      .bind(tenantId)
       .all<Record<string, unknown>>();
 
     for (const r of results) {
@@ -541,13 +550,15 @@ export function registerReportRoutes(
     requirePinChanged(),
     requireRole(['SUPERVISOR', 'ADMIN']),
     async (c) => {
+      const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const typeParam = (c.req.query('type') || 'all_trips') as ReportType;
       if (!VALID_TYPES.includes(typeParam)) {
         return c.json({ error: 'Invalid report type.' }, 400);
       }
       const from = (c.req.query('from') || '').trim();
       const to = (c.req.query('to') || '').trim();
-      const { preview } = await buildReportDataset(c.env.DB, typeParam, from, to);
+      const { preview } = await buildReportDataset(c.env.DB, typeParam, from, to, tenantId);
       return c.json(preview);
     }
   );
@@ -560,6 +571,7 @@ export function registerReportRoutes(
     requireRole(['SUPERVISOR', 'ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const typeParam = (c.req.query('type') || 'all_trips') as ReportType;
       const formatParam = (c.req.query('format') || 'csv').toLowerCase() as ExportFormat;
 
@@ -572,9 +584,10 @@ export function registerReportRoutes(
 
       const from = (c.req.query('from') || '').trim();
       const to = (c.req.query('to') || '').trim();
-      const { preview, columnDefs } = await buildReportDataset(c.env.DB, typeParam, from, to);
+      const { preview, columnDefs } = await buildReportDataset(c.env.DB, typeParam, from, to, tenantId);
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,

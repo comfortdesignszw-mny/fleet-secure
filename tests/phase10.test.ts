@@ -68,7 +68,7 @@ async function loginAndChangePin(
   return cookie;
 }
 
-test('Driver missing warnings only fire for Driver Licence (DDC, Retest, Medical are optional)', () => {
+test('Driver missing warnings only fire for Driver Licence Number (Licence Copy, DDC, Retest, Medical are optional)', () => {
   const completeLicence = getDriverMissingDocuments({
     licence_number: 'ZW-90001',
     has_licence_document: true,
@@ -81,11 +81,11 @@ test('Driver missing warnings only fire for Driver Licence (DDC, Retest, Medical
   });
   assert.deepEqual(completeLicence, []);
 
-  const missingCopyOnly = getDriverMissingDocuments({
+  const withoutCopy = getDriverMissingDocuments({
     licence_number: 'ZW-90002',
     has_licence_document: false,
   });
-  assert.deepEqual(missingCopyOnly, ["Driver's Licence Copy (PDF/Image)"]);
+  assert.deepEqual(withoutCopy, []);
 
   const missingNumOnly = getDriverMissingDocuments({
     licence_number: null,
@@ -97,7 +97,7 @@ test('Driver missing warnings only fire for Driver Licence (DDC, Retest, Medical
     licence_number: null,
     has_licence_document: false,
   });
-  assert.deepEqual(missingBoth, ["Driver's Licence (Number & Copy)"]);
+  assert.deepEqual(missingBoth, ["Driver's Licence Number"]);
 });
 
 test('Existing legacy users table migrates cleanly to allow FLEET_MANAGER role', async () => {
@@ -207,7 +207,7 @@ test('FLEET_MANAGER RBAC, Grounding authorization, Maintenance logs, Garage Visi
     new Request('http://localhost/api/drivers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: fmCookie },
-      body: JSON.stringify({ full_name: 'Managed By FM Driver', phone: '+26377000111' }),
+      body: JSON.stringify({ full_name: 'Managed By FM Driver', licence_number: 'ZW-FM-101', phone: '+26377000111' }),
     }),
     env
   );
@@ -237,7 +237,7 @@ test('FLEET_MANAGER RBAC, Grounding authorization, Maintenance logs, Garage Visi
     new Request('http://localhost/api/drivers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: drvCookie },
-      body: JSON.stringify({ full_name: 'Blocked Driver', phone: '+26377000112' }),
+      body: JSON.stringify({ full_name: 'Blocked Driver', licence_number: 'ZW-BLK-102', phone: '+26377000112' }),
     }),
     env
   );

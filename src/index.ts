@@ -2,6 +2,7 @@ import type { ExecutionContext } from 'hono';
 import { createApp } from './server/app';
 import {
   checkAndNotifyOverdueHires,
+  checkAndNotifyChecklistAlerts,
   checkAndNotifyVehicleServiceDues,
   purgeExpiredDashboardPhotos,
 } from './server/notifications';
@@ -51,6 +52,7 @@ export default {
     ctx.waitUntil(
       Promise.allSettled([
         checkAndNotifyOverdueHires(env.DB, { env }),
+        checkAndNotifyChecklistAlerts(env.DB, { env }),
         checkAndNotifyVehicleServiceDues(env.DB, { env }),
         purgeExpiredDashboardPhotos(env.DB),
       ])

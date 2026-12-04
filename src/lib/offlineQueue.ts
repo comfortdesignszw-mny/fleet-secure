@@ -34,9 +34,9 @@ export interface InTripPayload {
 
 export interface OfflineCreateDriverPayload {
   full_name: string;
-  licence_number?: string | null;
+  licence_number: string;
   licence_code?: string | null;
-  phone: string;
+  phone?: string;
   address?: string;
   licence_expiry?: string | null;
   licence_document?: string | null;

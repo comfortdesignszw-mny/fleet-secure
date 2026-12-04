@@ -123,6 +123,7 @@ test('Driver licence_code CRUD, validation, search, inline Trip Out, and drivers
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
       body: JSON.stringify({
         full_name: 'Kudzai Dube',
+        licence_number: 'ZW-990001',
         phone: '+263771990001',
         licence_code: 'Code D, DE/Class 1',
       }),
@@ -140,6 +141,7 @@ test('Driver licence_code CRUD, validation, search, inline Trip Out, and drivers
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
       body: JSON.stringify({
         full_name: 'Bad Code Driver',
+        licence_number: 'ZW-990002',
         phone: '+263771990002',
         licence_code: 'Class Z Invalid',
       }),
@@ -200,6 +202,7 @@ test('Driver licence_code CRUD, validation, search, inline Trip Out, and drivers
         vehicle_id: vehicle.id,
         new_driver: {
           full_name: 'Inline Code Driver',
+          licence_number: 'ZW-990003',
           phone: '+263771990003',
           licence_code: 'Code A, A1/Class 3',
           save_to_directory: true,
@@ -271,6 +274,7 @@ test('Hired vehicles notify on return due date AND separately once past due date
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
       body: JSON.stringify({
         full_name: 'Due Hire Driver',
+        licence_number: 'ZW-991001',
         phone: '+263771991001',
       }),
     }),
@@ -284,6 +288,7 @@ test('Hired vehicles notify on return due date AND separately once past due date
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
       body: JSON.stringify({
         full_name: 'Overdue Hire Driver',
+        licence_number: 'ZW-991002',
         phone: '+263771991002',
       }),
     }),

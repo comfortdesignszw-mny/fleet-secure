@@ -321,9 +321,9 @@ export interface TripSummary {
 
 export interface NewDriverInput {
   full_name: string;
-  licence_number?: string | null;
+  licence_number: string;
   licence_code?: string | null;
-  phone: string;
+  phone?: string;
   address?: string;
   licence_expiry?: string | null;
   licence_document?: string | null;
@@ -424,6 +424,7 @@ export interface NotificationRecord {
   title: string;
   body: string;
   trip_id: number | null;
+  subhire_id?: number | null;
   created_at: string;
   read_at: string | null;
 }
@@ -625,16 +626,10 @@ export function getDriverMissingDocuments(driver: {
 }): string[] {
   const missing: string[] = [];
 
-  // DDC, Retest, and Medical Certificates are optional — only warn if the Driver's Licence itself is incomplete.
+  // Only Driving Licence Number is mandatory; licence copy and other certificates are optional.
   const normalizedLicence = normalizeDriverLicenceNumber(driver.licence_number);
-  const hasLicenceNum = Boolean(normalizedLicence);
-  const hasLicenceDoc = Boolean(driver.has_licence_document || driver.licence_document);
-  if (!hasLicenceNum && !hasLicenceDoc) {
-    missing.push("Driver's Licence (Number & Copy)");
-  } else if (!hasLicenceNum) {
+  if (!normalizedLicence) {
     missing.push("Driver's Licence Number");
-  } else if (!hasLicenceDoc) {
-    missing.push("Driver's Licence Copy (PDF/Image)");
   }
 
   return missing;
@@ -644,7 +639,7 @@ export function formatDriverMissingDocsWarning(
   driverName: string,
   missingDocuments: string[]
 ): string {
-  return `Driver ${driverName}'s details are missing Driver's Licence information: ${missingDocuments.join(', ')}.`;
+  return `Driver ${driverName} is missing required information: ${missingDocuments.join(', ')}.`;
 }
 
 // ==================== DIGITAL VEHICLE CHECKLISTS MODULE ====================

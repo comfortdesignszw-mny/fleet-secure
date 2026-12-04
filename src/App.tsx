@@ -248,12 +248,12 @@ export default function App() {
     if (!user || !isOnline) return;
     void verifySession();
     if (!user.must_change_pin) {
-      void warmOfflineCaches(user.role);
+      void warmOfflineCaches(user.role, { force: true });
     }
     if (getOfflineQueue().length > 0) {
       void triggerSync(false);
     }
-  }, [isOnline, user?.id, user?.must_change_pin, user?.role]);
+  }, [isOnline, user?.id, user?.tenant_id, user?.must_change_pin, user?.role]);
 
   // Force refresh all offline snapshots when network reconnects or offline queue finishes syncing
   useEffect(() => {
@@ -433,6 +433,11 @@ export default function App() {
       clearCachedSession();
     } finally {
       setUser(null);
+      setSettings(DEFAULT_SETTINGS);
+      setSelectedTripId(null);
+      setSelectedVehicleId(null);
+      setSelectedChecklistId(null);
+      setSelectedNotificationId(null);
       setSection('home');
       setMobileMenuOpen(false);
     }
@@ -451,6 +456,7 @@ export default function App() {
       <>
         <LoginView
           onSuccess={(loggedInUser) => {
+            setSettings(getCachedSettings() ?? DEFAULT_SETTINGS);
             setUser(loggedInUser);
             setSection('home');
             setHomeResetKey((k) => k + 1);
@@ -1124,6 +1130,7 @@ export default function App() {
               focusedNotificationId={selectedNotificationId}
               onClearFocusedNotification={() => setSelectedNotificationId(null)}
               onOpenTrip={(tid) => navigateTo('trips', tid)}
+              onOpenChecklists={() => navigateTo('checklists')}
               onOpenMaintenance={() => navigateTo('maintenance')}
               onUnreadCountChanged={(cnt) => {
                 setUnreadNotifications(cnt);

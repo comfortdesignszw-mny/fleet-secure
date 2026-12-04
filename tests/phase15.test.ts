@@ -203,7 +203,7 @@ test('Vehicle deletion respects RBAC (ADMIN, SUPERVISOR, FLEET_MANAGER only) and
     new Request('http://localhost/api/drivers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: supCookie },
-      body: JSON.stringify({ full_name: 'Tinashe Moyo', phone: '+263771112233' }),
+      body: JSON.stringify({ full_name: 'Tinashe Moyo', licence_number: 'ZW-151001', phone: '+263771112233' }),
     }),
     env
   );
@@ -315,7 +315,7 @@ test('Drivers & Staff Accounts RBAC (ADMIN, SUPERVISOR, FLEET_MANAGER) and delet
     new Request('http://localhost/api/drivers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: drvCookie },
-      body: JSON.stringify({ full_name: 'Blocked Driver', phone: '+263770008800' }),
+      body: JSON.stringify({ full_name: 'Blocked Driver', licence_number: 'ZW-151002', phone: '+263770008800' }),
     }),
     env
   );
@@ -326,7 +326,7 @@ test('Drivers & Staff Accounts RBAC (ADMIN, SUPERVISOR, FLEET_MANAGER) and delet
     new Request('http://localhost/api/drivers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: fmCookie },
-      body: JSON.stringify({ full_name: 'Temp Driver FM', phone: '+263770008899' }),
+      body: JSON.stringify({ full_name: 'Temp Driver FM', licence_number: 'ZW-151003', phone: '+263770008899' }),
     }),
     env
   );
@@ -430,7 +430,7 @@ test('Trip <-> Checklist bidirectional linking works from both trip-out form (in
     new Request('http://localhost/api/drivers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: supCookie },
-      body: JSON.stringify({ full_name: 'Kudzai Dube', phone: '+263773334455' }),
+      body: JSON.stringify({ full_name: 'Kudzai Dube', licence_number: 'ZW-151004', phone: '+263773334455' }),
     }),
     env
   );
@@ -541,7 +541,7 @@ test('Trip <-> Checklist bidirectional linking works from both trip-out form (in
     new Request('http://localhost/api/drivers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: supCookie },
-      body: JSON.stringify({ full_name: 'Chipo Sibanda', phone: '+263773334466' }),
+      body: JSON.stringify({ full_name: 'Chipo Sibanda', licence_number: 'ZW-151005', phone: '+263773334466' }),
     }),
     env
   );

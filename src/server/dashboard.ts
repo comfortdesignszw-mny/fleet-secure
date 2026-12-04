@@ -12,7 +12,7 @@ import {
   type VehicleClass,
 } from '../shared/types';
 import type { RouteAuthDeps } from './directories';
-import { checkAndNotifyOverdueHires } from './notifications';
+import { checkAndNotifyChecklistAlerts, checkAndNotifyOverdueHires } from './notifications';
 import type { AppEnv, D1DatabaseLike } from './types';
 
 function toHarareDateStr(date: Date): string {
@@ -24,9 +24,10 @@ function toHarareDateStr(date: Date): string {
   }).format(date);
 }
 
-async function getOverdueHours(db: D1DatabaseLike): Promise<number> {
+async function getOverdueHours(db: D1DatabaseLike, tenantId: number): Promise<number> {
   const row = await db
-    .prepare("SELECT value FROM settings WHERE key = 'overdue_hire_hours'")
+    .prepare("SELECT value FROM settings WHERE tenant_id = ? AND key = 'overdue_hire_hours'")
+    .bind(tenantId)
     .first<{ value: string }>();
   return Number(row?.value ?? DEFAULT_SETTINGS.overdue_hire_hours);
 }
@@ -45,10 +46,13 @@ export function registerDashboardRoutes(
   app: Hono<{ Bindings: AppEnv; Variables: { user?: UserPublic } }>,
   deps: RouteAuthDeps
 ) {
-  const { requireAuth, requirePinChanged } = deps;
+  const { requireAuth } = deps;
 
   // Read-only dashboard visible to EVERY logged-in user (Driver, Supervisor, Admin)
   app.get('/dashboard', requireAuth, async (c) => {
+    const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
+    const isDriverRole = actor.role === 'DRIVER';
     const now = new Date();
     const todayStr = toHarareDateStr(now);
     const monthStartStr = `${todayStr.slice(0, 7)}-01`;
@@ -58,9 +62,10 @@ export function registerDashboardRoutes(
     const rangeFrom = /^\d{4}-\d{2}-\d{2}$/.test(fromParam) ? fromParam : monthStartStr;
     const rangeTo = /^\d{4}-\d{2}-\d{2}$/.test(toParam) ? toParam : todayStr;
 
-    await checkAndNotifyOverdueHires(c.env.DB, { env: c.env });
+    await checkAndNotifyOverdueHires(c.env.DB, { env: c.env, tenantId });
+    await checkAndNotifyChecklistAlerts(c.env.DB, { env: c.env, tenantId });
 
-    const overdueHours = await getOverdueHours(c.env.DB);
+    const overdueHours = await getOverdueHours(c.env.DB, tenantId);
     const nowMs = now.getTime();
 
     // 1. Fleet & Driver counts
@@ -69,8 +74,10 @@ export function registerDashboardRoutes(
               ot.id AS open_trip_id, ot.trip_type AS open_trip_type
        FROM vehicles v
        LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.status = 'OPEN'
-       WHERE v.active = 1`
-    ).all<Record<string, unknown>>();
+       WHERE v.tenant_id = ? AND v.active = 1`
+    )
+      .bind(tenantId)
+      .all<Record<string, unknown>>();
 
     let outOnHire = 0;
     let outOnErrand = 0;
@@ -87,8 +94,10 @@ export function registerDashboardRoutes(
     }
 
     const driverCountRow = await c.env.DB.prepare(
-      'SELECT COUNT(*) as total FROM drivers WHERE active = 1'
-    ).first<{ total: number }>();
+      'SELECT COUNT(*) as total FROM drivers WHERE tenant_id = ? AND active = 1'
+    )
+      .bind(tenantId)
+      .first<{ total: number }>();
 
     // 2. All trips (for accurate Harare date grouping, monthly totals, flags, overdue, and per-vehicle stats)
     const { results: tripRows } = await c.env.DB.prepare(
@@ -104,8 +113,11 @@ export function registerDashboardRoutes(
        JOIN drivers d ON d.id = t.driver_id
        JOIN trip_out tout ON tout.trip_id = t.id
        LEFT JOIN trip_in tin ON tin.trip_id = t.id
+       WHERE t.tenant_id = ?
        ORDER BY tout.out_at ASC`
-    ).all<Record<string, unknown>>();
+    )
+      .bind(tenantId)
+      .all<Record<string, unknown>>();
 
     let tripsToday = 0;
     let mileageThisMonth = 0;
@@ -215,7 +227,7 @@ export function registerDashboardRoutes(
           vehicle_type: String(r.vehicle_type),
           vehicle_class: r.vehicle_class as VehicleClass,
           driver_name: String(r.driver_name),
-          driver_phone: String(r.driver_phone),
+          driver_phone: isDriverRole ? '' : String(r.driver_phone ?? ''),
           out_at: outAt,
           mileage_out: Number(r.mileage_out),
           fuel_out: r.fuel_out as FuelLevel,

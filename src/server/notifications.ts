@@ -18,15 +18,46 @@ export interface ManagerNotificationInput {
   title: string;
   body: string;
   tripId?: number | null;
+  subhireId?: number | null;
 }
 
 export interface DispatchOptions {
   env?: AppEnv;
   waitUntil?: (promise: Promise<unknown>) => void;
   roles?: Role[];
+  tenantId?: number;
 }
 
 const VALID_CHANNELS: readonly NotificationChannel[] = ['IN_APP', 'EMAIL', 'WHATSAPP', 'PUSH'];
+export const CHECKLIST_ALERT_DELAY_MS = 10 * 60_000;
+
+function parseTimestampMs(raw: string | null | undefined): number {
+  if (!raw) return NaN;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return NaN;
+  const normalized =
+    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(trimmed) && !trimmed.endsWith('Z')
+      ? `${trimmed.replace(' ', 'T')}Z`
+      : trimmed;
+  return new Date(normalized).getTime();
+}
+
+async function resolveTargetTenantIds(db: D1DatabaseLike, tenantId?: number): Promise<number[]> {
+  if (tenantId && Number.isInteger(tenantId) && tenantId > 0) {
+    return [tenantId];
+  }
+  try {
+    const { results } = await db
+      .prepare('SELECT id FROM tenants WHERE active = 1 ORDER BY id ASC')
+      .all<{ id: number }>();
+    if (results.length > 0) {
+      return results.map((r) => Number(r.id));
+    }
+  } catch {
+    // Fallback for any pre-migration state
+  }
+  return [1];
+}
 
 /**
  * Clean stub for future WhatsApp Business Cloud API or Twilio integration.
@@ -85,7 +116,8 @@ async function dispatchExternalChannels(
   db: D1DatabaseLike,
   input: ManagerNotificationInput,
   env?: AppEnv,
-  roles: Role[] = ['ADMIN', 'SUPERVISOR']
+  roles: Role[] = ['ADMIN', 'SUPERVISOR'],
+  tenantId = 1
 ): Promise<void> {
   try {
     const targetRoles = roles.length > 0 ? roles : (['ADMIN', 'SUPERVISOR'] as Role[]);
@@ -95,13 +127,15 @@ async function dispatchExternalChannels(
         `SELECT nr.channel, nr.destination
          FROM notification_recipients nr
          JOIN users u ON u.id = nr.user_id
-         WHERE nr.active = 1
+         WHERE nr.tenant_id = ?
+           AND u.tenant_id = ?
+           AND nr.active = 1
            AND u.active = 1
            AND u.role IN (${rolePlaceholders})
            AND nr.channel IN ('EMAIL', 'WHATSAPP')
            AND TRIM(nr.destination) != ''`
       )
-      .bind(...targetRoles)
+      .bind(tenantId, tenantId, ...targetRoles)
       .all<{ channel: NotificationChannel; destination: string }>();
 
     const prefix = input.priority === 'HIGH' ? '[HIGH PRIORITY] ' : '';
@@ -128,7 +162,7 @@ async function dispatchExternalChannels(
 }
 
 /**
- * Queues in-app notifications for every active recipient in target roles (defaults to Admin + Supervisor),
+ * Queues in-app notifications for every active recipient in target roles within the tenant,
  * and fires configured external Email/WhatsApp channels non-blockingly.
  * Never throws so directory/trip transactions cannot be blocked by delivery failures.
  */
@@ -138,6 +172,7 @@ export async function notifyManagersInApp(
   options?: DispatchOptions
 ): Promise<void> {
   try {
+    const tenantId = options?.tenantId ?? 1;
     const targetRoles: Role[] =
       options?.roles && options.roles.length > 0 ? options.roles : ['ADMIN', 'SUPERVISOR'];
     const rolePlaceholders = targetRoles.map(() => '?').join(', ');
@@ -145,36 +180,39 @@ export async function notifyManagersInApp(
       .prepare(
         `SELECT DISTINCT u.id
          FROM users u
-         LEFT JOIN notification_recipients nr ON nr.user_id = u.id AND nr.channel = 'IN_APP'
-         WHERE u.active = 1
+         LEFT JOIN notification_recipients nr
+           ON nr.user_id = u.id AND nr.tenant_id = u.tenant_id AND nr.channel = 'IN_APP'
+         WHERE u.tenant_id = ?
+           AND u.active = 1
            AND u.role IN (${rolePlaceholders})
            AND (nr.id IS NULL OR nr.active = 1)`
       )
-      .bind(...targetRoles)
+      .bind(tenantId, ...targetRoles)
       .all<{ id: number }>();
 
     for (const row of results) {
       await db
         .prepare(
-          `INSERT INTO notifications (recipient_user_id, event_type, priority, title, body, trip_id)
-           VALUES (?, ?, ?, ?, ?, ?)`
+          `INSERT INTO notifications (tenant_id, recipient_user_id, event_type, priority, title, body, trip_id, subhire_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
+          tenantId,
           row.id,
           input.eventType,
           input.priority ?? 'NORMAL',
           input.title,
           input.body,
-          input.tripId ?? null
+          input.tripId ?? null,
+          input.subhireId ?? null
         )
         .run();
     }
 
-    const externalWork = dispatchExternalChannels(db, input, options?.env, targetRoles);
+    const externalWork = dispatchExternalChannels(db, input, options?.env, targetRoles, tenantId);
     if (options?.waitUntil) {
       options.waitUntil(externalWork);
     } else {
-      // Fire-and-forget when no waitUntil context exists (Express/tests)
       void externalWork;
     }
   } catch (err) {
@@ -192,177 +230,189 @@ function toHarareDateStr(date: Date): string {
 }
 
 /**
- * Scans open HIRE trips against `overdue_hire_hours` and `expected_return_date`,
+ * Scans open HIRE trips against `overdue_hire_hours` and `expected_return_date` per tenant,
  * creating HIGH-priority alerts once per overdue / due-return trip.
- * Safe to invoke on cron ticks, dashboard loads, or periodic polls.
  */
 export async function checkAndNotifyOverdueHires(
   db: D1DatabaseLike,
   options?: DispatchOptions
 ): Promise<{ checked: number; newlyNotified: number }> {
   try {
-    const settingRow = await db
-      .prepare("SELECT value FROM settings WHERE key = 'overdue_hire_hours'")
-      .first<{ value: string }>();
-    const overdueHours = Number(settingRow?.value ?? DEFAULT_SETTINGS.overdue_hire_hours);
-    const limitHours = Number.isFinite(overdueHours) && overdueHours > 0 ? overdueHours : 24;
+    const tenantIds = await resolveTargetTenantIds(db, options?.tenantId);
+    let totalChecked = 0;
+    let totalNotified = 0;
 
-    const { results: openHires } = await db
-      .prepare(
-        `SELECT t.id, t.client_name, t.days_hired, t.expected_return_date,
-                v.reg_number, v.make_model, d.full_name AS driver_name, tout.out_at
-         FROM trips t
-         JOIN trip_out tout ON tout.trip_id = t.id
-         JOIN vehicles v ON v.id = t.vehicle_id
-         JOIN drivers d ON d.id = t.driver_id
-         WHERE t.status = 'OPEN' AND t.trip_type = 'HIRE'`
-      )
-      .all<{
-        id: number;
-        client_name: string | null;
-        days_hired: number | null;
-        expected_return_date: string | null;
-        reg_number: string;
-        make_model: string;
-        driver_name: string;
-        out_at: string;
-      }>();
+    for (const tenantId of tenantIds) {
+      const settingRow = await db
+        .prepare("SELECT value FROM settings WHERE tenant_id = ? AND key = 'overdue_hire_hours'")
+        .bind(tenantId)
+        .first<{ value: string }>();
+      const overdueHours = Number(settingRow?.value ?? DEFAULT_SETTINGS.overdue_hire_hours);
+      const limitHours = Number.isFinite(overdueHours) && overdueHours > 0 ? overdueHours : 24;
 
-    const nowMs = Date.now();
-    const todayHarare = toHarareDateStr(new Date(nowMs));
-    let newlyNotified = 0;
+      const { results: openHires } = await db
+        .prepare(
+          `SELECT t.id, t.client_name, t.days_hired, t.expected_return_date,
+                  v.reg_number, v.make_model, d.full_name AS driver_name, tout.out_at
+           FROM trips t
+           JOIN trip_out tout ON tout.trip_id = t.id
+           JOIN vehicles v ON v.id = t.vehicle_id
+           JOIN drivers d ON d.id = t.driver_id
+           WHERE t.tenant_id = ? AND t.status = 'OPEN' AND t.trip_type = 'HIRE'`
+        )
+        .bind(tenantId)
+        .all<{
+          id: number;
+          client_name: string | null;
+          days_hired: number | null;
+          expected_return_date: string | null;
+          reg_number: string;
+          make_model: string;
+          driver_name: string;
+          out_at: string;
+        }>();
 
-    for (const hire of openHires) {
-      const elapsedHours = (nowMs - new Date(hire.out_at).getTime()) / 3_600_000;
-      if (elapsedHours > limitHours) {
-        const existingOverdue = await db
-          .prepare(
-            `SELECT id FROM notifications WHERE event_type = 'HIRE_OVERDUE' AND trip_id = ? LIMIT 1`
-          )
-          .bind(hire.id)
-          .first<{ id: number }>();
+      totalChecked += openHires.length;
+      const nowMs = Date.now();
+      const todayHarare = toHarareDateStr(new Date(nowMs));
+      const tenantOpts: DispatchOptions = { ...options, tenantId };
 
-        if (!existingOverdue) {
-          const hoursText = Math.floor(elapsedHours);
-          await notifyManagersInApp(
-            db,
-            {
-              eventType: 'HIRE_OVERDUE',
-              priority: 'HIGH',
-              title: `Overdue Hire: ${hire.reg_number} (${hoursText}h out)`,
-              body: `${hire.reg_number} (${hire.make_model}) hired to ${hire.client_name || 'client'} with driver ${hire.driver_name} has been out for ${hoursText} hours (limit: ${limitHours}h).`,
-              tripId: hire.id,
-            },
-            options
-          );
-
-          await recordAudit(db, {
-            userId: null,
-            username: 'system',
-            userRole: 'SYSTEM',
-            action: 'OVERDUE_HIRE_DETECTED',
-            entity: 'trips',
-            entityId: hire.id,
-            newValue: {
-              reg_number: hire.reg_number,
-              elapsed_hours: hoursText,
-              limit_hours: limitHours,
-            },
-          });
-
-          newlyNotified++;
-        }
-      }
-
-      if (hire.expected_return_date && hire.expected_return_date <= todayHarare) {
-        const existingDue = await db
-          .prepare(
-            `SELECT id FROM notifications WHERE event_type = 'HIRE_RETURN_DUE' AND trip_id = ? LIMIT 1`
-          )
-          .bind(hire.id)
-          .first<{ id: number }>();
-
-        if (!existingDue) {
-          await notifyManagersInApp(
-            db,
-            {
-              eventType: 'HIRE_RETURN_DUE',
-              priority: 'HIGH',
-              title: `Vehicle Return Due: ${hire.reg_number} (Due ${hire.expected_return_date})`,
-              body: `Reminder: ${hire.reg_number} (${hire.make_model}) hired to ${hire.client_name || 'client'} with driver ${hire.driver_name} is due to return on ${hire.expected_return_date}.`,
-              tripId: hire.id,
-            },
-            options
-          );
-
-          await recordAudit(db, {
-            userId: null,
-            username: 'system',
-            userRole: 'SYSTEM',
-            action: 'HIRE_RETURN_DUE_DETECTED',
-            entity: 'trips',
-            entityId: hire.id,
-            newValue: {
-              reg_number: hire.reg_number,
-              days_hired: hire.days_hired,
-              expected_return_date: hire.expected_return_date,
-            },
-          });
-
-          newlyNotified++;
-        }
-      }
-
-      if (hire.expected_return_date && hire.expected_return_date < todayHarare) {
-        const existingReturnOverdue = await db
-          .prepare(
-            `SELECT id FROM notifications WHERE event_type = 'HIRE_RETURN_OVERDUE' AND trip_id = ? LIMIT 1`
-          )
-          .bind(hire.id)
-          .first<{ id: number }>();
-
-        if (!existingReturnOverdue) {
-          const daysOverdue = Math.max(
-            1,
-            Math.round(
-              (new Date(`${todayHarare}T00:00:00Z`).getTime() -
-                new Date(`${hire.expected_return_date}T00:00:00Z`).getTime()) /
-                86_400_000
+      for (const hire of openHires) {
+        const outMs = parseTimestampMs(hire.out_at);
+        const elapsedHours = Number.isFinite(outMs) ? (nowMs - outMs) / 3_600_000 : 0;
+        if (elapsedHours > limitHours) {
+          const existingOverdue = await db
+            .prepare(
+              `SELECT id FROM notifications WHERE tenant_id = ? AND event_type = 'HIRE_OVERDUE' AND trip_id = ? LIMIT 1`
             )
-          );
-          await notifyManagersInApp(
-            db,
-            {
-              eventType: 'HIRE_RETURN_OVERDUE',
-              priority: 'HIGH',
-              title: `Overdue Vehicle Return: ${hire.reg_number} (${daysOverdue}d past ${hire.expected_return_date})`,
-              body: `Overdue Return: ${hire.reg_number} (${hire.make_model}) hired to ${hire.client_name || 'client'} with driver ${hire.driver_name} was due back on ${hire.expected_return_date} (${daysOverdue} day${daysOverdue === 1 ? '' : 's'} overdue) and has not been closed.`,
-              tripId: hire.id,
-            },
-            options
-          );
+            .bind(tenantId, hire.id)
+            .first<{ id: number }>();
 
-          await recordAudit(db, {
-            userId: null,
-            username: 'system',
-            userRole: 'SYSTEM',
-            action: 'HIRE_RETURN_OVERDUE_DETECTED',
-            entity: 'trips',
-            entityId: hire.id,
-            newValue: {
-              reg_number: hire.reg_number,
-              days_hired: hire.days_hired,
-              expected_return_date: hire.expected_return_date,
-              days_overdue: daysOverdue,
-            },
-          });
+          if (!existingOverdue) {
+            const hoursText = Math.floor(elapsedHours);
+            await notifyManagersInApp(
+              db,
+              {
+                eventType: 'HIRE_OVERDUE',
+                priority: 'HIGH',
+                title: `Overdue Hire: ${hire.reg_number} (${hoursText}h out)`,
+                body: `${hire.reg_number} (${hire.make_model}) hired to ${hire.client_name || 'client'} with driver ${hire.driver_name} has been out for ${hoursText} hours (limit: ${limitHours}h).`,
+                tripId: hire.id,
+              },
+              tenantOpts
+            );
 
-          newlyNotified++;
+            await recordAudit(db, {
+              tenantId,
+              userId: null,
+              username: 'system',
+              userRole: 'SYSTEM',
+              action: 'OVERDUE_HIRE_DETECTED',
+              entity: 'trips',
+              entityId: hire.id,
+              newValue: {
+                reg_number: hire.reg_number,
+                elapsed_hours: hoursText,
+                limit_hours: limitHours,
+              },
+            });
+
+            totalNotified++;
+          }
+        }
+
+        if (hire.expected_return_date && hire.expected_return_date <= todayHarare) {
+          const existingDue = await db
+            .prepare(
+              `SELECT id FROM notifications WHERE tenant_id = ? AND event_type = 'HIRE_RETURN_DUE' AND trip_id = ? LIMIT 1`
+            )
+            .bind(tenantId, hire.id)
+            .first<{ id: number }>();
+
+          if (!existingDue) {
+            await notifyManagersInApp(
+              db,
+              {
+                eventType: 'HIRE_RETURN_DUE',
+                priority: 'HIGH',
+                title: `Vehicle Return Due: ${hire.reg_number} (Due ${hire.expected_return_date})`,
+                body: `Reminder: ${hire.reg_number} (${hire.make_model}) hired to ${hire.client_name || 'client'} with driver ${hire.driver_name} is due to return on ${hire.expected_return_date}.`,
+                tripId: hire.id,
+              },
+              tenantOpts
+            );
+
+            await recordAudit(db, {
+              tenantId,
+              userId: null,
+              username: 'system',
+              userRole: 'SYSTEM',
+              action: 'HIRE_RETURN_DUE_DETECTED',
+              entity: 'trips',
+              entityId: hire.id,
+              newValue: {
+                reg_number: hire.reg_number,
+                days_hired: hire.days_hired,
+                expected_return_date: hire.expected_return_date,
+              },
+            });
+
+            totalNotified++;
+          }
+        }
+
+        if (hire.expected_return_date && hire.expected_return_date < todayHarare) {
+          const existingReturnOverdue = await db
+            .prepare(
+              `SELECT id FROM notifications WHERE tenant_id = ? AND event_type = 'HIRE_RETURN_OVERDUE' AND trip_id = ? LIMIT 1`
+            )
+            .bind(tenantId, hire.id)
+            .first<{ id: number }>();
+
+          if (!existingReturnOverdue) {
+            const daysOverdue = Math.max(
+              1,
+              Math.round(
+                (new Date(`${todayHarare}T00:00:00Z`).getTime() -
+                  new Date(`${hire.expected_return_date}T00:00:00Z`).getTime()) /
+                  86_400_000
+              )
+            );
+            await notifyManagersInApp(
+              db,
+              {
+                eventType: 'HIRE_RETURN_OVERDUE',
+                priority: 'HIGH',
+                title: `Overdue Vehicle Return: ${hire.reg_number} (${daysOverdue}d past ${hire.expected_return_date})`,
+                body: `Overdue Return: ${hire.reg_number} (${hire.make_model}) hired to ${hire.client_name || 'client'} with driver ${hire.driver_name} was due back on ${hire.expected_return_date} (${daysOverdue} day${daysOverdue === 1 ? '' : 's'} overdue) and has not been closed.`,
+                tripId: hire.id,
+              },
+              tenantOpts
+            );
+
+            await recordAudit(db, {
+              tenantId,
+              userId: null,
+              username: 'system',
+              userRole: 'SYSTEM',
+              action: 'HIRE_RETURN_OVERDUE_DETECTED',
+              entity: 'trips',
+              entityId: hire.id,
+              newValue: {
+                reg_number: hire.reg_number,
+                days_hired: hire.days_hired,
+                expected_return_date: hire.expected_return_date,
+                days_overdue: daysOverdue,
+              },
+            });
+
+            totalNotified++;
+          }
         }
       }
     }
 
-    return { checked: openHires.length, newlyNotified };
+    return { checked: totalChecked, newlyNotified: totalNotified };
   } catch (err) {
     console.error('Overdue hire check error:', err);
     return { checked: 0, newlyNotified: 0 };
@@ -370,104 +420,441 @@ export async function checkAndNotifyOverdueHires(
 }
 
 /**
+ * Alerts Supervisors & Admins after 10 minutes if:
+ * 1. An open HIRE trip has no linked opening checklist (`HIRE_CHECKLIST_MISSING`)
+ * 2. A returned/closed HIRE trip has no linked checklist or its checklist is still open (`HIRE_RETURN_CHECKLIST_INCOMPLETE`)
+ * 3. An active Subhire receipt has no linked opening checklist (`SUBHIRE_RECEIVE_CHECKLIST_MISSING`)
+ * 4. A released/returned Subhire receipt has no linked checklist or its checklist is still open (`SUBHIRE_RELEASE_CHECKLIST_INCOMPLETE`)
+ *
+ * Errand trips (`trip_type = 'ERRAND'`) are explicitly excluded — checklists are optional for errands.
+ */
+export async function checkAndNotifyChecklistAlerts(
+  db: D1DatabaseLike,
+  options?: DispatchOptions
+): Promise<{ checked: number; newlyNotified: number }> {
+  try {
+    const tenantIds = await resolveTargetTenantIds(db, options?.tenantId);
+    const nowMs = Date.now();
+    let totalChecked = 0;
+    let totalNotified = 0;
+
+    for (const tenantId of tenantIds) {
+      const tenantOpts: DispatchOptions = { ...options, tenantId, roles: ['ADMIN', 'SUPERVISOR'] };
+
+      // 1. Open HIRE trips (out >= 10 minutes with no active linked checklist)
+      const { results: openHires } = await db
+        .prepare(
+          `SELECT t.id, t.client_name, v.reg_number, v.make_model, d.full_name AS driver_name,
+                  tout.out_at,
+                  chk.id AS active_checklist_id
+           FROM trips t
+           JOIN trip_out tout ON tout.trip_id = t.id
+           JOIN vehicles v ON v.id = t.vehicle_id
+           JOIN drivers d ON d.id = t.driver_id
+           LEFT JOIN checklists chk ON chk.id = COALESCE(t.checklist_id, (
+             SELECT c2.id FROM checklists c2
+             WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL
+             ORDER BY c2.id DESC LIMIT 1
+           )) AND chk.deleted_at IS NULL
+           WHERE t.tenant_id = ? AND t.trip_type = 'HIRE' AND t.status = 'OPEN'`
+        )
+        .bind(tenantId)
+        .all<{
+          id: number;
+          client_name: string | null;
+          reg_number: string;
+          make_model: string;
+          driver_name: string;
+          out_at: string;
+          active_checklist_id: number | null;
+        }>();
+
+      totalChecked += openHires.length;
+      for (const hire of openHires) {
+        if (hire.active_checklist_id) continue;
+        const outMs = parseTimestampMs(hire.out_at);
+        if (!Number.isFinite(outMs) || nowMs - outMs < CHECKLIST_ALERT_DELAY_MS) continue;
+
+        const existing = await db
+          .prepare(
+            `SELECT id FROM notifications WHERE tenant_id = ? AND event_type = 'HIRE_CHECKLIST_MISSING' AND trip_id = ? LIMIT 1`
+          )
+          .bind(tenantId, hire.id)
+          .first<{ id: number }>();
+
+        if (!existing) {
+          const minsOut = Math.floor((nowMs - outMs) / 60_000);
+          await notifyManagersInApp(
+            db,
+            {
+              eventType: 'HIRE_CHECKLIST_MISSING',
+              priority: 'HIGH',
+              title: `Checklist Required (${minsOut}m): ${hire.reg_number} Hired Out`,
+              body: `Hire Trip #${hire.id} for ${hire.reg_number} (${hire.make_model}) to ${hire.client_name || 'client'} with driver ${hire.driver_name} was logged ${minsOut} minutes ago without a linked vehicle checklist. Open/initiate a Renter's checklist now.`,
+              tripId: hire.id,
+            },
+            tenantOpts
+          );
+
+          await recordAudit(db, {
+            tenantId,
+            userId: null,
+            username: 'system',
+            userRole: 'SYSTEM',
+            action: 'HIRE_CHECKLIST_MISSING_DETECTED',
+            entity: 'trips',
+            entityId: hire.id,
+            newValue: {
+              reg_number: hire.reg_number,
+              elapsed_minutes: minsOut,
+            },
+          });
+
+          totalNotified++;
+        }
+      }
+
+      // 2. Returned/Closed HIRE trips (>= 10 minutes since return with no checklist or incomplete checklist)
+      const { results: closedHires } = await db
+        .prepare(
+          `SELECT t.id, t.client_name, v.reg_number, v.make_model, d.full_name AS driver_name,
+                  tin.in_at,
+                  chk.id AS active_checklist_id,
+                  chk.status AS checklist_status
+           FROM trips t
+           JOIN trip_in tin ON tin.trip_id = t.id
+           JOIN vehicles v ON v.id = t.vehicle_id
+           JOIN drivers d ON d.id = t.driver_id
+           LEFT JOIN checklists chk ON chk.id = COALESCE(t.checklist_id, (
+             SELECT c2.id FROM checklists c2
+             WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL
+             ORDER BY c2.id DESC LIMIT 1
+           )) AND chk.deleted_at IS NULL
+           WHERE t.tenant_id = ? AND t.trip_type = 'HIRE' AND t.status = 'CLOSED'`
+        )
+        .bind(tenantId)
+        .all<{
+          id: number;
+          client_name: string | null;
+          reg_number: string;
+          make_model: string;
+          driver_name: string;
+          in_at: string;
+          active_checklist_id: number | null;
+          checklist_status: string | null;
+        }>();
+
+      totalChecked += closedHires.length;
+      for (const hire of closedHires) {
+        if (hire.active_checklist_id && hire.checklist_status === 'completed') continue;
+        const inMs = parseTimestampMs(hire.in_at);
+        if (!Number.isFinite(inMs) || nowMs - inMs < CHECKLIST_ALERT_DELAY_MS) continue;
+
+        const existing = await db
+          .prepare(
+            `SELECT id FROM notifications WHERE tenant_id = ? AND event_type = 'HIRE_RETURN_CHECKLIST_INCOMPLETE' AND trip_id = ? LIMIT 1`
+          )
+          .bind(tenantId, hire.id)
+          .first<{ id: number }>();
+
+        if (!existing) {
+          const minsSinceReturn = Math.floor((nowMs - inMs) / 60_000);
+          const hasOpenChecklist = Boolean(hire.active_checklist_id);
+          await notifyManagersInApp(
+            db,
+            {
+              eventType: 'HIRE_RETURN_CHECKLIST_INCOMPLETE',
+              priority: 'HIGH',
+              title: hasOpenChecklist
+                ? `Return Checklist Not Closed (${minsSinceReturn}m): ${hire.reg_number}`
+                : `Return Checklist Missing (${minsSinceReturn}m): ${hire.reg_number}`,
+              body: hasOpenChecklist
+                ? `Hire Trip #${hire.id} for ${hire.reg_number} (${hire.make_model}) returned ${minsSinceReturn} minutes ago, but linked Checklist #${hire.active_checklist_id} is still open. Complete and sign off the return inspection.`
+                : `Hire Trip #${hire.id} for ${hire.reg_number} (${hire.make_model}) was closed ${minsSinceReturn} minutes ago without any linked opening or return checklist. Open/initiate and close the checklist now.`,
+              tripId: hire.id,
+            },
+            tenantOpts
+          );
+
+          await recordAudit(db, {
+            tenantId,
+            userId: null,
+            username: 'system',
+            userRole: 'SYSTEM',
+            action: 'HIRE_RETURN_CHECKLIST_INCOMPLETE_DETECTED',
+            entity: 'trips',
+            entityId: hire.id,
+            newValue: {
+              reg_number: hire.reg_number,
+              checklist_id: hire.active_checklist_id,
+              checklist_status: hire.checklist_status,
+              elapsed_minutes: minsSinceReturn,
+            },
+          });
+
+          totalNotified++;
+        }
+      }
+
+      // 3. Active Subhire Receipts (>= 10 minutes since received with no active linked checklist)
+      const { results: activeSubhires } = await db
+        .prepare(
+          `SELECT sr.id, sr.subhirer_name, sr.received_at, v.reg_number, v.make_model,
+                  chk.id AS active_checklist_id
+           FROM subhire_receipts sr
+           JOIN vehicles v ON v.id = sr.vehicle_id
+           LEFT JOIN checklists chk ON chk.id = sr.checklist_id AND chk.deleted_at IS NULL
+           WHERE sr.tenant_id = ? AND sr.status = 'ACTIVE'`
+        )
+        .bind(tenantId)
+        .all<{
+          id: number;
+          subhirer_name: string;
+          received_at: string;
+          reg_number: string;
+          make_model: string;
+          active_checklist_id: number | null;
+        }>();
+
+      totalChecked += activeSubhires.length;
+      for (const sr of activeSubhires) {
+        if (sr.active_checklist_id) continue;
+        const recMs = parseTimestampMs(sr.received_at);
+        if (!Number.isFinite(recMs) || nowMs - recMs < CHECKLIST_ALERT_DELAY_MS) continue;
+
+        const existing = await db
+          .prepare(
+            `SELECT id FROM notifications WHERE tenant_id = ? AND event_type = 'SUBHIRE_RECEIVE_CHECKLIST_MISSING' AND subhire_id = ? LIMIT 1`
+          )
+          .bind(tenantId, sr.id)
+          .first<{ id: number }>();
+
+        if (!existing) {
+          const minsOut = Math.floor((nowMs - recMs) / 60_000);
+          await notifyManagersInApp(
+            db,
+            {
+              eventType: 'SUBHIRE_RECEIVE_CHECKLIST_MISSING',
+              priority: 'HIGH',
+              title: `Subhire Checklist Missing (${minsOut}m): ${sr.reg_number}`,
+              body: `Subhired vehicle ${sr.reg_number} (${sr.make_model}) received from owner ${sr.subhirer_name} (Receipt #${sr.id}) ${minsOut} minutes ago has no linked checklist. Open/initiate an Owner's Name checklist now.`,
+              subhireId: sr.id,
+            },
+            tenantOpts
+          );
+
+          await recordAudit(db, {
+            tenantId,
+            userId: null,
+            username: 'system',
+            userRole: 'SYSTEM',
+            action: 'SUBHIRE_RECEIVE_CHECKLIST_MISSING_DETECTED',
+            entity: 'subhire_receipts',
+            entityId: sr.id,
+            newValue: {
+              reg_number: sr.reg_number,
+              subhirer_name: sr.subhirer_name,
+              elapsed_minutes: minsOut,
+            },
+          });
+
+          totalNotified++;
+        }
+      }
+
+      // 4. Released/Returned Subhire Receipts (>= 10 minutes since release with no checklist or incomplete checklist)
+      const { results: returnedSubhires } = await db
+        .prepare(
+          `SELECT sr.id, sr.subhirer_name, sr.released_at, v.reg_number, v.make_model,
+                  chk.id AS active_checklist_id,
+                  chk.status AS checklist_status
+           FROM subhire_receipts sr
+           JOIN vehicles v ON v.id = sr.vehicle_id
+           LEFT JOIN checklists chk ON chk.id = sr.checklist_id AND chk.deleted_at IS NULL
+           WHERE sr.tenant_id = ? AND sr.status = 'RETURNED'`
+        )
+        .bind(tenantId)
+        .all<{
+          id: number;
+          subhirer_name: string;
+          released_at: string | null;
+          reg_number: string;
+          make_model: string;
+          active_checklist_id: number | null;
+          checklist_status: string | null;
+        }>();
+
+      totalChecked += returnedSubhires.length;
+      for (const sr of returnedSubhires) {
+        if (sr.active_checklist_id && sr.checklist_status === 'completed') continue;
+        const relMs = parseTimestampMs(sr.released_at);
+        if (!Number.isFinite(relMs) || nowMs - relMs < CHECKLIST_ALERT_DELAY_MS) continue;
+
+        const existing = await db
+          .prepare(
+            `SELECT id FROM notifications WHERE tenant_id = ? AND event_type = 'SUBHIRE_RELEASE_CHECKLIST_INCOMPLETE' AND subhire_id = ? LIMIT 1`
+          )
+          .bind(tenantId, sr.id)
+          .first<{ id: number }>();
+
+        if (!existing) {
+          const minsSinceRel = Math.floor((nowMs - relMs) / 60_000);
+          const hasOpenChecklist = Boolean(sr.active_checklist_id);
+          await notifyManagersInApp(
+            db,
+            {
+              eventType: 'SUBHIRE_RELEASE_CHECKLIST_INCOMPLETE',
+              priority: 'HIGH',
+              title: hasOpenChecklist
+                ? `Subhire Release Checklist Not Closed (${minsSinceRel}m): ${sr.reg_number}`
+                : `Subhire Release Checklist Missing (${minsSinceRel}m): ${sr.reg_number}`,
+              body: hasOpenChecklist
+                ? `Subhire #${sr.id} for ${sr.reg_number} (${sr.make_model}) was released to owner ${sr.subhirer_name} ${minsSinceRel} minutes ago, but linked Checklist #${sr.active_checklist_id} is still open. Close the checklist now.`
+                : `Subhire #${sr.id} for ${sr.reg_number} (${sr.make_model}) was released to owner ${sr.subhirer_name} ${minsSinceRel} minutes ago without a linked/completed Owner checklist.`,
+              subhireId: sr.id,
+            },
+            tenantOpts
+          );
+
+          await recordAudit(db, {
+            tenantId,
+            userId: null,
+            username: 'system',
+            userRole: 'SYSTEM',
+            action: 'SUBHIRE_RELEASE_CHECKLIST_INCOMPLETE_DETECTED',
+            entity: 'subhire_receipts',
+            entityId: sr.id,
+            newValue: {
+              reg_number: sr.reg_number,
+              subhirer_name: sr.subhirer_name,
+              checklist_id: sr.active_checklist_id,
+              checklist_status: sr.checklist_status,
+              elapsed_minutes: minsSinceRel,
+            },
+          });
+
+          totalNotified++;
+        }
+      }
+    }
+
+    return { checked: totalChecked, newlyNotified: totalNotified };
+  } catch (err) {
+    console.error('Checklist alert scan error:', err);
+    return { checked: 0, newlyNotified: 0 };
+  }
+}
+
+/**
  * Scans active vehicles whose odometer (`last_known_mileage`) has reached or exceeded
- * `next_service_due_km`, sending a HIGH-priority alert once per `(vehicle_id, next_service_due_km)`
- * milestone to Fleet Managers / Supervisors (`FLEET_MANAGER`) and Administrators (`ADMIN`).
+ * `next_service_due_km` per tenant, sending a HIGH-priority alert once per
+ * `(vehicle_id, next_service_due_km)` milestone to `FLEET_MANAGER` and `ADMIN`.
  */
 export async function checkAndNotifyVehicleServiceDues(
   db: D1DatabaseLike,
   options?: DispatchOptions
 ): Promise<{ checked: number; newlyNotified: number }> {
   try {
-    const { results: dueVehicles } = await db
-      .prepare(
-        `SELECT id, reg_number, make_model, condition, last_known_mileage, next_service_due_km
-         FROM vehicles
-         WHERE active = 1
-           AND next_service_due_km IS NOT NULL
-           AND last_known_mileage >= next_service_due_km
-         ORDER BY id ASC`
-      )
-      .all<{
-        id: number;
-        reg_number: string;
-        make_model: string;
-        condition: string;
-        last_known_mileage: number;
-        next_service_due_km: number;
-      }>();
+    const tenantIds = await resolveTargetTenantIds(db, options?.tenantId);
+    let totalChecked = 0;
+    let totalNotified = 0;
 
-    let newlyNotified = 0;
-
-    for (const v of dueVehicles) {
-      const dueKm = Number(v.next_service_due_km);
-      const mileage = Number(v.last_known_mileage);
-      if (!Number.isFinite(dueKm) || !Number.isFinite(mileage) || mileage < dueKm) continue;
-
-      const { results: prevAudits } = await db
+    for (const tenantId of tenantIds) {
+      const { results: dueVehicles } = await db
         .prepare(
-          `SELECT new_json FROM audit_log
-           WHERE action = 'VEHICLE_SERVICE_DUE_DETECTED'
-             AND entity = 'vehicles'
-             AND entity_id = ?
-           ORDER BY id DESC
-           LIMIT 25`
+          `SELECT id, reg_number, make_model, condition, last_known_mileage, next_service_due_km
+           FROM vehicles
+           WHERE tenant_id = ?
+             AND active = 1
+             AND next_service_due_km IS NOT NULL
+             AND last_known_mileage >= next_service_due_km
+           ORDER BY id ASC`
         )
-        .bind(String(v.id))
-        .all<{ new_json: string | null }>();
+        .bind(tenantId)
+        .all<{
+          id: number;
+          reg_number: string;
+          make_model: string;
+          condition: string;
+          last_known_mileage: number;
+          next_service_due_km: number;
+        }>();
 
-      const alreadyAlertedForTarget = prevAudits.some((row) => {
-        if (!row.new_json) return false;
-        try {
-          const parsed = JSON.parse(row.new_json) as { next_service_due_km?: unknown };
-          return Number(parsed.next_service_due_km) === dueKm;
-        } catch {
-          return false;
-        }
-      });
+      totalChecked += dueVehicles.length;
 
-      if (alreadyAlertedForTarget) continue;
+      for (const v of dueVehicles) {
+        const dueKm = Number(v.next_service_due_km);
+        const mileage = Number(v.last_known_mileage);
+        if (!Number.isFinite(dueKm) || !Number.isFinite(mileage) || mileage < dueKm) continue;
 
-      const overdueKm = Math.max(0, mileage - dueKm);
-      const statusDetail =
-        overdueKm > 0
-          ? `${overdueKm.toLocaleString()} km past service due target`
-          : 'exactly at service due target';
+        const { results: prevAudits } = await db
+          .prepare(
+            `SELECT new_json FROM audit_log
+             WHERE tenant_id = ?
+               AND action = 'VEHICLE_SERVICE_DUE_DETECTED'
+               AND entity = 'vehicles'
+               AND entity_id = ?
+             ORDER BY id DESC
+             LIMIT 25`
+          )
+          .bind(tenantId, String(v.id))
+          .all<{ new_json: string | null }>();
 
-      await notifyManagersInApp(
-        db,
-        {
-          eventType: 'VEHICLE_SERVICE_DUE',
-          priority: 'HIGH',
-          title: `Service Due: ${v.reg_number} (${dueKm.toLocaleString()} km)`,
-          body: `${v.reg_number} (${v.make_model}) has reached ${mileage.toLocaleString()} km (next service due: ${dueKm.toLocaleString()} km — ${statusDetail}). Please schedule service.`,
-        },
-        {
-          ...options,
-          roles: ['FLEET_MANAGER', 'ADMIN'],
-        }
-      );
+        const alreadyAlertedForTarget = prevAudits.some((row) => {
+          if (!row.new_json) return false;
+          try {
+            const parsed = JSON.parse(row.new_json) as { next_service_due_km?: unknown };
+            return Number(parsed.next_service_due_km) === dueKm;
+          } catch {
+            return false;
+          }
+        });
 
-      await recordAudit(db, {
-        userId: null,
-        username: 'system',
-        userRole: 'SYSTEM',
-        action: 'VEHICLE_SERVICE_DUE_DETECTED',
-        entity: 'vehicles',
-        entityId: v.id,
-        newValue: {
-          reg_number: v.reg_number,
-          make_model: v.make_model,
-          last_known_mileage: mileage,
-          next_service_due_km: dueKm,
-          overdue_km: overdueKm,
-        },
-      });
+        if (alreadyAlertedForTarget) continue;
 
-      newlyNotified++;
+        const overdueKm = Math.max(0, mileage - dueKm);
+        const statusDetail =
+          overdueKm > 0
+            ? `${overdueKm.toLocaleString()} km past service due target`
+            : 'exactly at service due target';
+
+        await notifyManagersInApp(
+          db,
+          {
+            eventType: 'VEHICLE_SERVICE_DUE',
+            priority: 'HIGH',
+            title: `Service Due: ${v.reg_number} (${dueKm.toLocaleString()} km)`,
+            body: `${v.reg_number} (${v.make_model}) has reached ${mileage.toLocaleString()} km (next service due: ${dueKm.toLocaleString()} km — ${statusDetail}). Please schedule service.`,
+          },
+          {
+            ...options,
+            tenantId,
+            roles: ['FLEET_MANAGER', 'ADMIN'],
+          }
+        );
+
+        await recordAudit(db, {
+          tenantId,
+          userId: null,
+          username: 'system',
+          userRole: 'SYSTEM',
+          action: 'VEHICLE_SERVICE_DUE_DETECTED',
+          entity: 'vehicles',
+          entityId: v.id,
+          newValue: {
+            reg_number: v.reg_number,
+            make_model: v.make_model,
+            last_known_mileage: mileage,
+            next_service_due_km: dueKm,
+            overdue_km: overdueKm,
+          },
+        });
+
+        totalNotified++;
+      }
     }
 
-    return { checked: dueVehicles.length, newlyNotified };
+    return { checked: totalChecked, newlyNotified: totalNotified };
   } catch (err) {
     console.error('Vehicle service due check error:', err);
     return { checked: 0, newlyNotified: 0 };
@@ -535,6 +922,7 @@ export async function purgeExpiredDashboardPhotos(
 
     if (totalPurged > 0) {
       await recordAudit(db, {
+        tenantId: 1,
         userId: null,
         username: 'system',
         userRole: 'SYSTEM',
@@ -569,6 +957,7 @@ function mapNotificationRow(row: Record<string, unknown>): NotificationRecord {
     title: String(row.title),
     body: String(row.body),
     trip_id: row.trip_id !== null && row.trip_id !== undefined ? Number(row.trip_id) : null,
+    subhire_id: row.subhire_id !== null && row.subhire_id !== undefined ? Number(row.subhire_id) : null,
     created_at: String(row.created_at),
     read_at: row.read_at ? String(row.read_at) : null,
   };
@@ -600,17 +989,25 @@ export function registerNotificationRoutes(
     requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const user = c.get('user')!;
+      const tenantId = user.tenant_id ?? 1;
       const waitUntil = getWaitUntil(c);
       if (user.role === 'ADMIN' || user.role === 'SUPERVISOR') {
         await checkAndNotifyOverdueHires(c.env.DB, {
           env: c.env,
           waitUntil,
+          tenantId,
+        });
+        await checkAndNotifyChecklistAlerts(c.env.DB, {
+          env: c.env,
+          waitUntil,
+          tenantId,
         });
       }
       if (user.role === 'ADMIN' || user.role === 'FLEET_MANAGER') {
         await checkAndNotifyVehicleServiceDues(c.env.DB, {
           env: c.env,
           waitUntil,
+          tenantId,
         });
       }
 
@@ -619,18 +1016,18 @@ export function registerNotificationRoutes(
            COUNT(*) as unread_count,
            SUM(CASE WHEN priority = 'HIGH' THEN 1 ELSE 0 END) as high_unread_count
          FROM notifications
-         WHERE recipient_user_id = ? AND read_at IS NULL`
+         WHERE tenant_id = ? AND recipient_user_id = ? AND read_at IS NULL`
       )
-        .bind(user.id)
+        .bind(tenantId, user.id)
         .first<{ unread_count: number; high_unread_count: number | null }>();
 
       const { results: latestRows } = await c.env.DB.prepare(
         `SELECT * FROM notifications
-         WHERE recipient_user_id = ? AND read_at IS NULL
+         WHERE tenant_id = ? AND recipient_user_id = ? AND read_at IS NULL
          ORDER BY id DESC
          LIMIT 10`
       )
-        .bind(user.id)
+        .bind(tenantId, user.id)
         .all<Record<string, unknown>>();
 
       return c.json({
@@ -648,17 +1045,25 @@ export function registerNotificationRoutes(
     requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const user = c.get('user')!;
+      const tenantId = user.tenant_id ?? 1;
       const waitUntil = getWaitUntil(c);
       if (user.role === 'ADMIN' || user.role === 'SUPERVISOR') {
         await checkAndNotifyOverdueHires(c.env.DB, {
           env: c.env,
           waitUntil,
+          tenantId,
+        });
+        await checkAndNotifyChecklistAlerts(c.env.DB, {
+          env: c.env,
+          waitUntil,
+          tenantId,
         });
       }
       if (user.role === 'ADMIN' || user.role === 'FLEET_MANAGER') {
         await checkAndNotifyVehicleServiceDues(c.env.DB, {
           env: c.env,
           waitUntil,
+          tenantId,
         });
       }
 
@@ -668,8 +1073,8 @@ export function registerNotificationRoutes(
       const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') || 30)));
       const offset = (page - 1) * limit;
 
-      const clauses: string[] = ['recipient_user_id = ?'];
-      const params: unknown[] = [user.id];
+      const clauses: string[] = ['tenant_id = ?', 'recipient_user_id = ?'];
+      const params: unknown[] = [tenantId, user.id];
 
       if (unreadOnly) {
         clauses.push('read_at IS NULL');
@@ -688,9 +1093,9 @@ export function registerNotificationRoutes(
         .first<{ total: number }>();
 
       const unreadRow = await c.env.DB.prepare(
-        `SELECT COUNT(*) as unread FROM notifications WHERE recipient_user_id = ? AND read_at IS NULL`
+        `SELECT COUNT(*) as unread FROM notifications WHERE tenant_id = ? AND recipient_user_id = ? AND read_at IS NULL`
       )
-        .bind(user.id)
+        .bind(tenantId, user.id)
         .first<{ unread: number }>();
 
       const { results } = await c.env.DB.prepare(
@@ -716,11 +1121,12 @@ export function registerNotificationRoutes(
     requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const user = c.get('user')!;
+      const tenantId = user.tenant_id ?? 1;
       const nowIso = new Date().toISOString();
       const res = await c.env.DB.prepare(
-        `UPDATE notifications SET read_at = ? WHERE recipient_user_id = ? AND read_at IS NULL`
+        `UPDATE notifications SET read_at = ? WHERE tenant_id = ? AND recipient_user_id = ? AND read_at IS NULL`
       )
-        .bind(nowIso, user.id)
+        .bind(nowIso, tenantId, user.id)
         .run();
 
       return c.json({ ok: true, updated: res.meta.changes });
@@ -734,15 +1140,16 @@ export function registerNotificationRoutes(
     requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const user = c.get('user')!;
+      const tenantId = user.tenant_id ?? 1;
       const id = Number(c.req.param('id'));
       if (!Number.isInteger(id) || id <= 0) {
         return c.json({ error: 'Invalid notification ID.' }, 400);
       }
 
       const existing = await c.env.DB.prepare(
-        `SELECT * FROM notifications WHERE id = ? AND recipient_user_id = ?`
+        `SELECT * FROM notifications WHERE id = ? AND tenant_id = ? AND recipient_user_id = ?`
       )
-        .bind(id, user.id)
+        .bind(id, tenantId, user.id)
         .first<Record<string, unknown>>();
 
       if (!existing) {
@@ -750,13 +1157,13 @@ export function registerNotificationRoutes(
       }
 
       if (!existing.read_at) {
-        await c.env.DB.prepare(`UPDATE notifications SET read_at = ? WHERE id = ?`)
-          .bind(new Date().toISOString(), id)
+        await c.env.DB.prepare(`UPDATE notifications SET read_at = ? WHERE id = ? AND tenant_id = ?`)
+          .bind(new Date().toISOString(), id, tenantId)
           .run();
       }
 
-      const updated = await c.env.DB.prepare(`SELECT * FROM notifications WHERE id = ?`)
-        .bind(id)
+      const updated = await c.env.DB.prepare(`SELECT * FROM notifications WHERE id = ? AND tenant_id = ?`)
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
 
       return c.json({ notification: mapNotificationRow(updated!) });
@@ -770,12 +1177,22 @@ export function registerNotificationRoutes(
     requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const user = c.get('user')!;
+      const tenantId = user.tenant_id ?? 1;
       const waitUntil = getWaitUntil(c);
       const hireResult =
         user.role === 'SUPERVISOR' || user.role === 'ADMIN'
           ? await checkAndNotifyOverdueHires(c.env.DB, {
               env: c.env,
               waitUntil,
+              tenantId,
+            })
+          : { checked: 0, newlyNotified: 0 };
+      const checklistResult =
+        user.role === 'SUPERVISOR' || user.role === 'ADMIN'
+          ? await checkAndNotifyChecklistAlerts(c.env.DB, {
+              env: c.env,
+              waitUntil,
+              tenantId,
             })
           : { checked: 0, newlyNotified: 0 };
       const serviceResult =
@@ -783,13 +1200,16 @@ export function registerNotificationRoutes(
           ? await checkAndNotifyVehicleServiceDues(c.env.DB, {
               env: c.env,
               waitUntil,
+              tenantId,
             })
           : { checked: 0, newlyNotified: 0 };
 
       return c.json({
-        checked: hireResult.checked + serviceResult.checked,
-        newlyNotified: hireResult.newlyNotified + serviceResult.newlyNotified,
+        checked: hireResult.checked + checklistResult.checked + serviceResult.checked,
+        newlyNotified:
+          hireResult.newlyNotified + checklistResult.newlyNotified + serviceResult.newlyNotified,
         overdueHires: hireResult,
+        checklistAlerts: checklistResult,
         serviceDues: serviceResult,
       });
     }
@@ -802,19 +1222,26 @@ export function registerNotificationRoutes(
     requirePinChanged(),
     requireRole(['ADMIN']),
     async (c) => {
+      const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const { results } = await c.env.DB.prepare(
         `SELECT nr.id, nr.user_id, u.username, u.full_name, u.role, nr.channel, nr.destination, nr.active
          FROM notification_recipients nr
          JOIN users u ON u.id = nr.user_id
+         WHERE nr.tenant_id = ? AND u.tenant_id = ?
          ORDER BY u.full_name ASC, nr.channel ASC`
-      ).all<Record<string, unknown>>();
+      )
+        .bind(tenantId, tenantId)
+        .all<Record<string, unknown>>();
 
       const { results: managerRows } = await c.env.DB.prepare(
         `SELECT id, username, full_name, role
          FROM users
-         WHERE active = 1 AND role IN ('SUPERVISOR', 'FLEET_MANAGER', 'ADMIN')
+         WHERE tenant_id = ? AND active = 1 AND role IN ('SUPERVISOR', 'FLEET_MANAGER', 'ADMIN')
          ORDER BY full_name ASC`
-      ).all<{ id: number; username: string; full_name: string; role: Role }>();
+      )
+        .bind(tenantId)
+        .all<{ id: number; username: string; full_name: string; role: Role }>();
 
       const items: NotificationRecipient[] = results.map((r) => ({
         id: Number(r.id),
@@ -842,6 +1269,7 @@ export function registerNotificationRoutes(
     requireRole(['ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       let body: {
         user_id?: number;
         channel?: NotificationChannel;
@@ -873,9 +1301,9 @@ export function registerNotificationRoutes(
       }
 
       const targetUser = await c.env.DB.prepare(
-        `SELECT id, username, full_name, role, active FROM users WHERE id = ?`
+        `SELECT id, username, full_name, role, active FROM users WHERE id = ? AND tenant_id = ?`
       )
-        .bind(userId)
+        .bind(userId, tenantId)
         .first<{ id: number; username: string; full_name: string; role: Role; active: number }>();
 
       if (!targetUser || targetUser.active !== 1) {
@@ -896,30 +1324,31 @@ export function registerNotificationRoutes(
       }
 
       const existing = await c.env.DB.prepare(
-        `SELECT id FROM notification_recipients WHERE user_id = ? AND channel = ?`
+        `SELECT id FROM notification_recipients WHERE tenant_id = ? AND user_id = ? AND channel = ?`
       )
-        .bind(userId, channel)
+        .bind(tenantId, userId, channel)
         .first<{ id: number }>();
 
       let recipientId: number;
       if (existing) {
         recipientId = existing.id;
         await c.env.DB.prepare(
-          `UPDATE notification_recipients SET destination = ?, active = ? WHERE id = ?`
+          `UPDATE notification_recipients SET destination = ?, active = ? WHERE id = ? AND tenant_id = ?`
         )
-          .bind(destination, active ? 1 : 0, recipientId)
+          .bind(destination, active ? 1 : 0, recipientId, tenantId)
           .run();
       } else {
         const res = await c.env.DB.prepare(
-          `INSERT INTO notification_recipients (user_id, channel, destination, active)
-           VALUES (?, ?, ?, ?)`
+          `INSERT INTO notification_recipients (tenant_id, user_id, channel, destination, active)
+           VALUES (?, ?, ?, ?, ?)`
         )
-          .bind(userId, channel, destination, active ? 1 : 0)
+          .bind(tenantId, userId, channel, destination, active ? 1 : 0)
           .run();
         recipientId = res.meta.last_row_id;
       }
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -962,6 +1391,7 @@ export function registerNotificationRoutes(
     requireRole(['ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const id = Number(c.req.param('id'));
       if (!Number.isInteger(id) || id <= 0) {
         return c.json({ error: 'Invalid recipient ID.' }, 400);
@@ -971,9 +1401,9 @@ export function registerNotificationRoutes(
         `SELECT nr.*, u.username, u.full_name, u.role
          FROM notification_recipients nr
          JOIN users u ON u.id = nr.user_id
-         WHERE nr.id = ?`
+         WHERE nr.id = ? AND nr.tenant_id = ? AND u.tenant_id = ?`
       )
-        .bind(id)
+        .bind(id, tenantId, tenantId)
         .first<Record<string, unknown>>();
 
       if (!existing) {
@@ -998,12 +1428,13 @@ export function registerNotificationRoutes(
       }
 
       await c.env.DB.prepare(
-        `UPDATE notification_recipients SET destination = ?, active = ? WHERE id = ?`
+        `UPDATE notification_recipients SET destination = ?, active = ? WHERE id = ? AND tenant_id = ?`
       )
-        .bind(nextDestination, nextActive ? 1 : 0, id)
+        .bind(nextDestination, nextActive ? 1 : 0, id, tenantId)
         .run();
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -1044,24 +1475,28 @@ export function registerNotificationRoutes(
     requireRole(['ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const id = Number(c.req.param('id'));
       if (!Number.isInteger(id) || id <= 0) {
         return c.json({ error: 'Invalid recipient ID.' }, 400);
       }
 
       const existing = await c.env.DB.prepare(
-        `SELECT * FROM notification_recipients WHERE id = ?`
+        `SELECT * FROM notification_recipients WHERE id = ? AND tenant_id = ?`
       )
-        .bind(id)
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
 
       if (!existing) {
         return c.json({ error: 'Recipient not found.' }, 404);
       }
 
-      await c.env.DB.prepare(`DELETE FROM notification_recipients WHERE id = ?`).bind(id).run();
+      await c.env.DB.prepare(`DELETE FROM notification_recipients WHERE id = ? AND tenant_id = ?`)
+        .bind(id, tenantId)
+        .run();
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -1081,3 +1516,4 @@ export function registerNotificationRoutes(
     }
   );
 }
+

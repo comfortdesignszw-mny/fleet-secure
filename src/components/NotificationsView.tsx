@@ -38,6 +38,7 @@ interface NotificationsViewProps {
   focusedNotificationId?: number | null;
   onClearFocusedNotification?: () => void;
   onOpenTrip: (tripId: number) => void;
+  onOpenChecklists?: () => void;
   onOpenMaintenance?: () => void;
   onUnreadCountChanged?: (unreadCount: number) => void;
 }
@@ -49,10 +50,18 @@ const MAINTENANCE_EVENT_PREFIXES = [
   'MAINTENANCE_LOG_',
 ];
 
+const CHECKLIST_EVENT_PREFIXES = [
+  'HIRE_CHECKLIST_',
+  'HIRE_RETURN_CHECKLIST_',
+  'SUBHIRE_RECEIVE_CHECKLIST_',
+  'SUBHIRE_RELEASE_CHECKLIST_',
+];
+
 export const NotificationsView: React.FC<NotificationsViewProps> = ({
   focusedNotificationId = null,
   onClearFocusedNotification,
   onOpenTrip,
+  onOpenChecklists,
   onOpenMaintenance,
   onUnreadCountChanged,
 }) => {
@@ -267,13 +276,20 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     onOpenMaintenance?.();
   };
 
+  const handleOpenRelatedChecklist = async (item: NotificationRecord) => {
+    if (!item.read_at) {
+      await handleMarkRead(item);
+    }
+    onOpenChecklists?.();
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="font-display text-2xl font-bold text-blue-950">Notifications Inbox</h1>
           <p className="mt-1 text-base text-slate-600">
-            Alerts for every trip, mileage gap, fuel mismatch, overdue hire, next service due, and maintenance approval.
+            Alerts for trips, missing hire &amp; subhire checklists, mileage gaps, fuel mismatches, overdue hires, next service due, and maintenance approvals.
           </p>
         </div>
 
@@ -452,6 +468,9 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
             const isMaintenanceEvent = MAINTENANCE_EVENT_PREFIXES.some((prefix) =>
               item.event_type.startsWith(prefix)
             );
+            const isChecklistEvent = CHECKLIST_EVENT_PREFIXES.some((prefix) =>
+              item.event_type.startsWith(prefix)
+            );
             return (
               <div
                 key={item.id}
@@ -518,6 +537,17 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                         className="cyan-glow-btn inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-4 text-sm font-semibold whitespace-nowrap"
                       >
                         <span>Open Trip #{item.trip_id}</span>
+                        <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
+
+                    {(isChecklistEvent || Boolean(item.subhire_id)) && onOpenChecklists && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenRelatedChecklist(item)}
+                        className={`${item.trip_id ? 'cyan-glow-outline border border-cyan-300 bg-cyan-50 text-blue-950' : 'cyan-glow-btn'} inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-4 text-sm font-semibold whitespace-nowrap`}
+                      >
+                        <span>Open Checklists</span>
                         <ArrowRight className="h-4 w-4" aria-hidden="true" />
                       </button>
                     )}

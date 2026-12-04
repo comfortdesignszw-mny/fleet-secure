@@ -31,6 +31,7 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_users_role_active ON users(role, active)`,
   `CREATE TABLE IF NOT EXISTS drivers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
     full_name TEXT NOT NULL,
     licence_number TEXT,
     licence_code TEXT,
@@ -53,7 +54,8 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_drivers_licence_expiry ON drivers(licence_expiry)`,
   `CREATE TABLE IF NOT EXISTS vehicles (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    reg_number TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+    reg_number TEXT NOT NULL COLLATE NOCASE,
     vehicle_type TEXT NOT NULL,
     vehicle_class TEXT NOT NULL CHECK (vehicle_class IN ('ECONOMY', 'HEAVY')),
     make_model TEXT NOT NULL,
@@ -74,6 +76,7 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_vehicles_condition ON vehicles(condition)`,
   `CREATE TABLE IF NOT EXISTS trips (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
     trip_type TEXT NOT NULL CHECK (trip_type IN ('HIRE', 'ERRAND')),
     vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
     driver_id INTEGER NOT NULL REFERENCES drivers(id),
@@ -127,6 +130,7 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE TABLE IF NOT EXISTS corrections (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
     target_table TEXT NOT NULL CHECK (target_table IN ('trips', 'trip_out', 'trip_in')),
     target_id INTEGER NOT NULL,
     field_changes TEXT NOT NULL,
@@ -137,6 +141,7 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_corrections_target ON corrections(target_table, target_id)`,
   `CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
     ts TEXT NOT NULL,
     user_id INTEGER REFERENCES users(id),
     username TEXT NOT NULL DEFAULT 'system',
@@ -155,12 +160,14 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_audit_log_entity ON audit_log(entity, entity_id)`,
   `CREATE INDEX IF NOT EXISTS idx_audit_log_user ON audit_log(user_id)`,
   `CREATE TABLE IF NOT EXISTS settings (
-    key TEXT PRIMARY KEY,
     tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
-    value TEXT NOT NULL
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, key)
   )`,
   `CREATE TABLE IF NOT EXISTS notification_recipients (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
     user_id INTEGER NOT NULL REFERENCES users(id),
     channel TEXT NOT NULL CHECK (channel IN ('IN_APP', 'EMAIL', 'WHATSAPP', 'PUSH')),
     destination TEXT NOT NULL DEFAULT '',
@@ -176,6 +183,7 @@ const SCHEMA_STATEMENTS = [
     title TEXT NOT NULL,
     body TEXT NOT NULL,
     trip_id INTEGER REFERENCES trips(id),
+    subhire_id INTEGER REFERENCES subhire_receipts(id),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     read_at TEXT
   )`,
@@ -194,6 +202,7 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE TABLE IF NOT EXISTS vehicle_maintenance_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
     vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
     record_type TEXT NOT NULL CHECK (record_type IN ('MECHANICAL', 'SERVICE')),
     service_date TEXT NOT NULL,
@@ -209,6 +218,7 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_maint_vehicle_date ON vehicle_maintenance_logs(vehicle_id, service_date)`,
   `CREATE TABLE IF NOT EXISTS garage_visits (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
     vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
     visit_date TEXT NOT NULL,
     workshop_name TEXT NOT NULL,
@@ -232,6 +242,7 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_garage_vehicle ON garage_visits(vehicle_id, approval_status)`,
   `CREATE TABLE IF NOT EXISTS parts_purchase_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
     request_date TEXT NOT NULL,
     vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
     parts_required TEXT NOT NULL,
@@ -252,7 +263,8 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_parts_vehicle_status ON parts_purchase_requests(vehicle_id, status)`,
   `CREATE TABLE IF NOT EXISTS checklist_item_templates (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    code TEXT NOT NULL UNIQUE,
+    tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+    code TEXT NOT NULL,
     label TEXT NOT NULL,
     category TEXT NOT NULL DEFAULT 'Inspection',
     input_type TEXT NOT NULL CHECK (
@@ -272,11 +284,13 @@ const SCHEMA_STATEMENTS = [
     sort_order INTEGER NOT NULL DEFAULT 0,
     is_default INTEGER NOT NULL DEFAULT 1 CHECK (is_default IN (0, 1)),
     active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (tenant_id, code)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_chk_tpl_active_order ON checklist_item_templates(active, sort_order)`,
   `CREATE TABLE IF NOT EXISTS checklists (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
     trip_id INTEGER REFERENCES trips(id),
     vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
     status TEXT NOT NULL DEFAULT 'out' CHECK (status IN ('out', 'completed')),
@@ -345,6 +359,7 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_checklist_items_parent ON checklist_items(checklist_id, sort_order)`,
   `CREATE TABLE IF NOT EXISTS subhire_receipts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
     vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
     checklist_id INTEGER REFERENCES checklists(id),
     subhirer_name TEXT NOT NULL,
@@ -399,20 +414,26 @@ export async function ensureUsersRoleConstraintAllowsFleetManager(
     if (!usersSchemaRow?.sql) return false;
     if (usersSchemaRow.sql.includes('FLEET_MANAGER')) return true;
 
+    const existingColsRes = await db.prepare('PRAGMA table_info(users)').all<{ name: string }>();
+    const existingNames = new Set(existingColsRes.results.map((c) => c.name));
+    const tenantExpr = existingNames.has('tenant_id') ? 'tenant_id' : '1';
+    const driverExpr = existingNames.has('driver_id') ? 'driver_id' : 'NULL';
+    const tempPinExpr = existingNames.has('temp_pin_enc') ? 'temp_pin_enc' : 'NULL';
+
     const createUsersSql = `CREATE TABLE users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
       username TEXT NOT NULL UNIQUE COLLATE NOCASE,
       full_name TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('DRIVER', 'SUPERVISOR', 'FLEET_MANAGER', 'ADMIN')),
       pin_hash TEXT NOT NULL,
       active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
       must_change_pin INTEGER NOT NULL DEFAULT 1 CHECK (must_change_pin IN (0, 1)),
+      driver_id INTEGER,
+      temp_pin_enc TEXT,
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     )`;
 
-    // Attempt 1: Cloudflare D1-compatible batch transaction using PRAGMA defer_foreign_keys = ON
-    // Recreating `users` directly and re-inserting all rows decrements SQLite's deferred FK counter
-    // back to 0 before COMMIT (unlike `ALTER TABLE RENAME`, which leaves deferred FK violations open).
     try {
       const statements = [
         db.prepare('PRAGMA defer_foreign_keys = ON'),
@@ -421,12 +442,13 @@ export async function ensureUsersRoleConstraintAllowsFleetManager(
         db.prepare('DROP TABLE users'),
         db.prepare(createUsersSql),
         db.prepare(
-          `INSERT INTO users (id, username, full_name, role, pin_hash, active, must_change_pin, created_at)
-           SELECT id, username, full_name, role, pin_hash, active, must_change_pin, created_at FROM users_backup`
+          `INSERT INTO users (id, tenant_id, username, full_name, role, pin_hash, active, must_change_pin, driver_id, temp_pin_enc, created_at)
+           SELECT id, ${tenantExpr}, username, full_name, role, pin_hash, active, must_change_pin, ${driverExpr}, ${tempPinExpr}, created_at FROM users_backup`
         ),
         db.prepare('DROP TABLE users_backup'),
         db.prepare('CREATE INDEX IF NOT EXISTS idx_users_username ON users(username)'),
         db.prepare('CREATE INDEX IF NOT EXISTS idx_users_role_active ON users(role, active)'),
+        db.prepare('CREATE INDEX IF NOT EXISTS idx_users_tenant ON users(tenant_id)'),
         db.prepare('PRAGMA defer_foreign_keys = OFF'),
       ];
       if (typeof db.batch === 'function') {
@@ -439,11 +461,12 @@ export async function ensureUsersRoleConstraintAllowsFleetManager(
           CREATE TABLE users_backup AS SELECT * FROM users;
           DROP TABLE users;
           ${createUsersSql};
-          INSERT INTO users (id, username, full_name, role, pin_hash, active, must_change_pin, created_at)
-          SELECT id, username, full_name, role, pin_hash, active, must_change_pin, created_at FROM users_backup;
+          INSERT INTO users (id, tenant_id, username, full_name, role, pin_hash, active, must_change_pin, driver_id, temp_pin_enc, created_at)
+          SELECT id, ${tenantExpr}, username, full_name, role, pin_hash, active, must_change_pin, ${driverExpr}, ${tempPinExpr}, created_at FROM users_backup;
           DROP TABLE users_backup;
           CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
           CREATE INDEX IF NOT EXISTS idx_users_role_active ON users(role, active);
+          CREATE INDEX IF NOT EXISTS idx_users_tenant ON users(tenant_id);
           COMMIT;
         `);
       }
@@ -454,7 +477,6 @@ export async function ensureUsersRoleConstraintAllowsFleetManager(
         // Ignore cleanup
       }
 
-      // Attempt 2: Standard SQLite fallback using PRAGMA foreign_keys = OFF (e.g., if legacy rows had orphaned refs)
       try {
         await db.exec(`
           PRAGMA foreign_keys = OFF;
@@ -462,11 +484,12 @@ export async function ensureUsersRoleConstraintAllowsFleetManager(
           CREATE TABLE users_backup AS SELECT * FROM users;
           DROP TABLE users;
           ${createUsersSql};
-          INSERT INTO users (id, username, full_name, role, pin_hash, active, must_change_pin, created_at)
-          SELECT id, username, full_name, role, pin_hash, active, must_change_pin, created_at FROM users_backup;
+          INSERT INTO users (id, tenant_id, username, full_name, role, pin_hash, active, must_change_pin, driver_id, temp_pin_enc, created_at)
+          SELECT id, ${tenantExpr}, username, full_name, role, pin_hash, active, must_change_pin, ${driverExpr}, ${tempPinExpr}, created_at FROM users_backup;
           DROP TABLE users_backup;
           CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
           CREATE INDEX IF NOT EXISTS idx_users_role_active ON users(role, active);
+          CREATE INDEX IF NOT EXISTS idx_users_tenant ON users(tenant_id);
           PRAGMA foreign_keys = ON;
         `);
       } catch (fallbackErr) {
@@ -581,8 +604,11 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
       (col) => (col.name === 'days' || col.name === 'return_date') && Number(col.notnull) === 1
     );
     if (needsNullableMigration) {
+      const hasTenantCol = chkCols.results.some((col) => col.name === 'tenant_id');
+      const tenantSelectExpr = hasTenantCol ? 'tenant_id' : '1';
       const createChecklistsSql = `CREATE TABLE checklists (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
         trip_id INTEGER REFERENCES trips(id),
         vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
         status TEXT NOT NULL DEFAULT 'out' CHECK (status IN ('out', 'completed')),
@@ -656,7 +682,7 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
         ${createChecklistsSql};
         ${createItemsSql};
         INSERT INTO checklists (
-          id, trip_id, vehicle_id, status, hirer_type, hirer_name, representative, cell,
+          id, tenant_id, trip_id, vehicle_id, status, hirer_type, hirer_name, representative, cell,
           car_model, vehicle_type, colour, reg_number, hire_date, days, return_date,
           mileage_out, mileage_out_diff_warning, previous_closing_mileage, mileage_in,
           next_service_mileage, datetime_in, fuel_type, fuel_out, fuel_in,
@@ -664,7 +690,7 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
           notes, created_by, returned_by, deleted_at, deleted_by, created_at, updated_at
         )
         SELECT
-          id, trip_id, vehicle_id, status, hirer_type, hirer_name, representative, cell,
+          id, ${tenantSelectExpr}, trip_id, vehicle_id, status, hirer_type, hirer_name, representative, cell,
           car_model, vehicle_type, colour, reg_number, hire_date, days, return_date,
           mileage_out, mileage_out_diff_warning, previous_closing_mileage, mileage_in,
           next_service_mileage, datetime_in, fuel_type, fuel_out, fuel_in,
@@ -752,11 +778,14 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     // to sentinel handling in routes while keeping all newly added columns intact.
     if (licenceCol && Number(licenceCol.notnull) === 1) {
       try {
+        const hasTenantCol = driverColNames.has('tenant_id');
+        const tenantSelectExpr = hasTenantCol ? 'tenant_id' : '1';
         await db.prepare('DROP TABLE IF EXISTS drivers_migrated').run();
         await db.exec(`
           PRAGMA foreign_keys = OFF;
           CREATE TABLE drivers_migrated (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
             full_name TEXT NOT NULL,
             licence_number TEXT,
             licence_code TEXT,
@@ -776,14 +805,14 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
             created_by INTEGER REFERENCES users(id)
           );
           INSERT INTO drivers_migrated (
-            id, full_name, licence_number, licence_code, phone, address, licence_expiry,
+            id, tenant_id, full_name, licence_number, licence_code, phone, address, licence_expiry,
             licence_document, ddc_number, ddc_document,
             retest_cert_number, retest_document,
             medical_cert_number, medical_document,
             active, user_id, created_at, created_by
           )
           SELECT
-            id, full_name, NULLIF(TRIM(licence_number), ''), licence_code, phone, address, licence_expiry,
+            id, ${tenantSelectExpr}, full_name, NULLIF(TRIM(licence_number), ''), licence_code, phone, address, licence_expiry,
             licence_document, ddc_number, ddc_document,
             retest_cert_number, retest_document,
             medical_cert_number, medical_document,
@@ -808,12 +837,16 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
       }
     }
 
-    // Step 3: Ensure indexes exist independently of rebuild outcome
+    // Step 3: Ensure per-tenant driver indexes exist and legacy global licence index is dropped
+    try {
+      await db.prepare('DROP INDEX IF EXISTS idx_drivers_licence_unique').run();
+    } catch {
+      // Ignore
+    }
     const driverIndexes = [
       'CREATE INDEX IF NOT EXISTS idx_drivers_active ON drivers(active)',
       'CREATE INDEX IF NOT EXISTS idx_drivers_licence_expiry ON drivers(licence_expiry)',
       'CREATE INDEX IF NOT EXISTS idx_drivers_user_id ON drivers(user_id)',
-      "CREATE UNIQUE INDEX IF NOT EXISTS idx_drivers_licence_unique ON drivers(UPPER(licence_number)) WHERE licence_number IS NOT NULL AND licence_number != ''",
     ];
     for (const idxSql of driverIndexes) {
       try {
@@ -859,17 +892,36 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     console.warn('Subhire schema migration check warning:', err);
   }
 
-  // Ensure additive multi-tenant tenant_id column and indexes exist after any table rebuild migrations
+  // Ensure subhire_id column exists on notifications for subhire checklist alert tracking
+  try {
+    const notifCols = await db.prepare('PRAGMA table_info(notifications)').all<{ name: string }>();
+    const notifColNames = new Set(notifCols.results.map((c) => c.name));
+    if (!notifColNames.has('subhire_id')) {
+      await db
+        .prepare('ALTER TABLE notifications ADD COLUMN subhire_id INTEGER REFERENCES subhire_receipts(id)')
+        .run();
+    }
+  } catch {
+    // Ignore
+  }
+
+  // Ensure additive multi-tenant tenant_id column and indexes exist across ALL tenant-scoped tables
   const tenantScopedTables = [
     'users',
     'drivers',
     'vehicles',
     'trips',
+    'corrections',
     'checklists',
+    'checklist_item_templates',
     'subhire_receipts',
     'notifications',
+    'notification_recipients',
     'audit_log',
     'settings',
+    'vehicle_maintenance_logs',
+    'garage_visits',
+    'parts_purchase_requests',
   ];
   for (const tbl of tenantScopedTables) {
     try {
@@ -886,18 +938,185 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     }
   }
 
-  // Ensure all default settings keys exist
-  for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
+  // Migrate vehicles table off legacy global reg_number UNIQUE -> composite (tenant_id, UPPER(reg_number))
+  try {
+    const vehSchema = await db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'vehicles'")
+      .first<{ sql: string }>();
+    if (vehSchema?.sql && /reg_number\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i.test(vehSchema.sql)) {
+      await db.exec(`
+        PRAGMA foreign_keys = OFF;
+        DROP TABLE IF EXISTS vehicles_migrated;
+        CREATE TABLE vehicles_migrated (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+          reg_number TEXT NOT NULL COLLATE NOCASE,
+          vehicle_type TEXT NOT NULL,
+          vehicle_class TEXT NOT NULL CHECK (vehicle_class IN ('ECONOMY', 'HEAVY')),
+          make_model TEXT NOT NULL,
+          colour TEXT,
+          fuel_type TEXT NOT NULL DEFAULT 'petrol' CHECK (fuel_type IN ('diesel', 'petrol', 'ev')),
+          condition TEXT NOT NULL DEFAULT 'Good' CHECK (
+            condition IN ('Very Good', 'Good', 'Needs Little Attention', 'Bad Condition', 'Accident', 'Grounded')
+          ),
+          last_known_mileage INTEGER NOT NULL DEFAULT 0 CHECK (last_known_mileage >= 0),
+          last_closing_mileage INTEGER,
+          last_fuel_level TEXT,
+          next_service_due_km INTEGER,
+          next_service_mileage INTEGER,
+          active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        );
+        INSERT INTO vehicles_migrated (
+          id, tenant_id, reg_number, vehicle_type, vehicle_class, make_model, colour, fuel_type,
+          condition, last_known_mileage, last_closing_mileage, last_fuel_level,
+          next_service_due_km, next_service_mileage, active, created_at
+        )
+        SELECT
+          id, tenant_id, reg_number, vehicle_type, vehicle_class, make_model, colour, fuel_type,
+          condition, last_known_mileage, last_closing_mileage, last_fuel_level,
+          next_service_due_km, next_service_mileage, active, created_at
+        FROM vehicles;
+        DROP TABLE vehicles;
+        ALTER TABLE vehicles_migrated RENAME TO vehicles;
+        CREATE INDEX IF NOT EXISTS idx_vehicles_active ON vehicles(active);
+        CREATE INDEX IF NOT EXISTS idx_vehicles_condition ON vehicles(condition);
+        CREATE INDEX IF NOT EXISTS idx_vehicles_tenant ON vehicles(tenant_id);
+        PRAGMA foreign_keys = ON;
+      `);
+    }
     await db
-      .prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)')
-      .bind(key, value)
+      .prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_vehicles_tenant_reg ON vehicles(tenant_id, UPPER(reg_number))')
       .run();
+  } catch (vehMigErr) {
+    try {
+      await db.prepare('DROP TABLE IF EXISTS vehicles_migrated').run();
+      await db.prepare('PRAGMA foreign_keys = ON').run();
+    } catch {
+      // Ignore cleanup
+    }
+    console.warn('Vehicles multi-tenant migration warning:', vehMigErr);
   }
 
-  // Seed default 25 paper slip checklist item templates
-  await seedDefaultChecklistTemplates(db);
+  // Ensure drivers per-tenant unique licence index & notifications subhire index exist
+  try {
+    await db
+      .prepare(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_drivers_tenant_licence_unique ON drivers(tenant_id, UPPER(licence_number)) WHERE licence_number IS NOT NULL AND licence_number != '' AND licence_number NOT LIKE '__UNRECORDED__:%'"
+      )
+      .run();
+  } catch {
+    // Ignore
+  }
+  try {
+    await db
+      .prepare(
+        'CREATE INDEX IF NOT EXISTS idx_notifications_subhire ON notifications(tenant_id, event_type, subhire_id)'
+      )
+      .run();
+  } catch {
+    // Ignore
+  }
 
-  // Ensure at least one user exists; seed initial Admin from env
+  // Migrate settings table from PK(key) -> composite PK(tenant_id, key)
+  try {
+    const settingsCols = await db
+      .prepare('PRAGMA table_info(settings)')
+      .all<{ name: string; pk: number }>();
+    const keyCol = settingsCols.results.find((c) => c.name === 'key');
+    const tenantCol = settingsCols.results.find((c) => c.name === 'tenant_id');
+    if (keyCol && Number(keyCol.pk) > 0 && (!tenantCol || Number(tenantCol.pk) === 0)) {
+      await db.exec(`
+        PRAGMA foreign_keys = OFF;
+        DROP TABLE IF EXISTS settings_migrated;
+        CREATE TABLE settings_migrated (
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+          key TEXT NOT NULL,
+          value TEXT NOT NULL,
+          PRIMARY KEY (tenant_id, key)
+        );
+        INSERT OR IGNORE INTO settings_migrated (tenant_id, key, value)
+        SELECT COALESCE(tenant_id, 1), key, value FROM settings;
+        DROP TABLE settings;
+        ALTER TABLE settings_migrated RENAME TO settings;
+        PRAGMA foreign_keys = ON;
+      `);
+    }
+  } catch (setMigErr) {
+    try {
+      await db.prepare('DROP TABLE IF EXISTS settings_migrated').run();
+      await db.prepare('PRAGMA foreign_keys = ON').run();
+    } catch {
+      // Ignore
+    }
+    console.warn('Settings multi-tenant migration warning:', setMigErr);
+  }
+
+  // Migrate checklist_item_templates off global code UNIQUE -> UNIQUE(tenant_id, code)
+  try {
+    const tplSchema = await db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'checklist_item_templates'")
+      .first<{ sql: string }>();
+    if (tplSchema?.sql && /code\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i.test(tplSchema.sql)) {
+      await db.exec(`
+        PRAGMA foreign_keys = OFF;
+        DROP TABLE IF EXISTS checklist_item_templates_migrated;
+        CREATE TABLE checklist_item_templates_migrated (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+          code TEXT NOT NULL,
+          label TEXT NOT NULL,
+          category TEXT NOT NULL DEFAULT 'Inspection',
+          input_type TEXT NOT NULL CHECK (
+            input_type IN (
+              'tick_cross',
+              'status_pair',
+              'yes_no',
+              'text',
+              'text_checkbox',
+              'multi_check',
+              'expiry_checks',
+              'numbers',
+              'available_na'
+            )
+          ),
+          options_json TEXT NOT NULL DEFAULT '[]',
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          is_default INTEGER NOT NULL DEFAULT 1 CHECK (is_default IN (0, 1)),
+          active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          UNIQUE (tenant_id, code)
+        );
+        INSERT INTO checklist_item_templates_migrated (
+          id, tenant_id, code, label, category, input_type, options_json, sort_order, is_default, active, created_at
+        )
+        SELECT
+          id, tenant_id, code, label, category, input_type, options_json, sort_order, is_default, active, created_at
+        FROM checklist_item_templates;
+        DROP TABLE checklist_item_templates;
+        ALTER TABLE checklist_item_templates_migrated RENAME TO checklist_item_templates;
+        CREATE INDEX IF NOT EXISTS idx_chk_tpl_active_order ON checklist_item_templates(active, sort_order);
+        CREATE INDEX IF NOT EXISTS idx_checklist_item_templates_tenant ON checklist_item_templates(tenant_id);
+        PRAGMA foreign_keys = ON;
+      `);
+    }
+  } catch (tplMigErr) {
+    try {
+      await db.prepare('DROP TABLE IF EXISTS checklist_item_templates_migrated').run();
+      await db.prepare('PRAGMA foreign_keys = ON').run();
+    } catch {
+      // Ignore
+    }
+    console.warn('Checklist templates multi-tenant migration warning:', tplMigErr);
+  }
+
+  // Ensure all default settings keys exist for tenant 1
+  await seedTenantDefaultSettings(db, 1);
+
+  // Seed default 25 paper slip checklist item templates for tenant 1
+  await seedDefaultChecklistTemplates(db, 1);
+
+  // Ensure at least one user exists; seed initial Admin from env on tenant 1
   const countRow = await db.prepare('SELECT COUNT(*) as cnt FROM users').first<{ cnt: number }>();
   if ((countRow?.cnt ?? 0) === 0) {
     const username = (env.INITIAL_ADMIN_USERNAME || 'admin').trim().toLowerCase();
@@ -907,21 +1126,22 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
 
     const res = await db
       .prepare(
-        `INSERT INTO users (username, full_name, role, pin_hash, active, must_change_pin)
-         VALUES (?, ?, 'ADMIN', ?, 1, 1)`
+        `INSERT INTO users (tenant_id, username, full_name, role, pin_hash, active, must_change_pin)
+         VALUES (1, ?, ?, 'ADMIN', ?, 1, 1)`
       )
       .bind(username, fullName, pinHash)
       .run();
 
     await db
       .prepare(
-        `INSERT INTO notification_recipients (user_id, channel, destination, active)
-         VALUES (?, 'IN_APP', '', 1)`
+        `INSERT INTO notification_recipients (tenant_id, user_id, channel, destination, active)
+         VALUES (1, ?, 'IN_APP', '', 1)`
       )
       .bind(res.meta.last_row_id)
       .run();
 
     await recordAudit(db, {
+      tenantId: 1,
       userId: res.meta.last_row_id,
       username,
       userRole: 'SYSTEM',
@@ -937,6 +1157,20 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
   }
 }
 
+export async function seedTenantDefaultSettings(
+  db: D1DatabaseLike,
+  tenantId: number,
+  companyNameOverride?: string
+): Promise<void> {
+  for (const [key, defaultValue] of Object.entries(DEFAULT_SETTINGS)) {
+    const val = key === 'company_name' && companyNameOverride ? companyNameOverride : defaultValue;
+    await db
+      .prepare('INSERT OR IGNORE INTO settings (tenant_id, key, value) VALUES (?, ?, ?)')
+      .bind(tenantId, key, val)
+      .run();
+  }
+}
+
 export interface DemoSeedCounts {
   vehiclesAdded: number;
   driversAdded: number;
@@ -945,7 +1179,8 @@ export interface DemoSeedCounts {
 
 export async function seedPreviewDemoData(
   db: D1DatabaseLike,
-  actorId: number | null = null
+  actorId: number | null = null,
+  tenantId = 1
 ): Promise<DemoSeedCounts> {
   const vehicles = [
     { reg: 'AFX 1024', type: 'Sedan', make: 'Toyota Corolla Quest', cond: 'Very Good', km: 42310 },
@@ -965,10 +1200,10 @@ export async function seedPreviewDemoData(
     const vClass = VEHICLE_TYPE_TO_CLASS[v.type];
     const res = await db
       .prepare(
-        `INSERT OR IGNORE INTO vehicles (reg_number, vehicle_type, vehicle_class, make_model, condition, last_known_mileage, active)
-         VALUES (?, ?, ?, ?, ?, ?, 1)`
+        `INSERT OR IGNORE INTO vehicles (tenant_id, reg_number, vehicle_type, vehicle_class, make_model, condition, last_known_mileage, active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1)`
       )
-      .bind(v.reg, v.type, vClass, v.make, v.cond, v.km)
+      .bind(tenantId, v.reg, v.type, vClass, v.make, v.cond, v.km)
       .run();
     vehiclesAdded += res.meta.changes ?? 0;
   }
@@ -992,37 +1227,45 @@ export async function seedPreviewDemoData(
   for (const d of drivers) {
     const res = await db
       .prepare(
-        `INSERT OR IGNORE INTO drivers (full_name, licence_number, phone, address, licence_expiry, active, created_by)
-         VALUES (?, ?, ?, ?, ?, 1, ?)`
+        `INSERT OR IGNORE INTO drivers (tenant_id, full_name, licence_number, phone, address, licence_expiry, active, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?)`
       )
-      .bind(d.name, d.lic, d.phone, d.addr, d.exp, actorId)
+      .bind(tenantId, d.name, d.lic, d.phone, d.addr, d.exp, actorId)
       .run();
     driversAdded += res.meta.changes ?? 0;
   }
 
-  // Seed 2 realistic sample trips only if there are no trips yet
+  // Seed 2 realistic sample trips only if there are no trips yet in this tenant
   let tripsAdded = 0;
-  const tripCountRow = await db.prepare('SELECT COUNT(*) as cnt FROM trips').first<{ cnt: number }>();
+  const tripCountRow = await db
+    .prepare('SELECT COUNT(*) as cnt FROM trips WHERE tenant_id = ?')
+    .bind(tenantId)
+    .first<{ cnt: number }>();
   if ((tripCountRow?.cnt ?? 0) === 0) {
     let recorderId = actorId;
     if (!recorderId) {
       const adminRow = await db
-        .prepare("SELECT id FROM users WHERE active = 1 ORDER BY id ASC LIMIT 1")
+        .prepare('SELECT id FROM users WHERE tenant_id = ? AND active = 1 ORDER BY id ASC LIMIT 1')
+        .bind(tenantId)
         .first<{ id: number }>();
       recorderId = adminRow?.id ?? null;
     }
 
     const sedan = await db
-      .prepare("SELECT id, last_known_mileage FROM vehicles WHERE reg_number = 'AFX 1024'")
+      .prepare("SELECT id, last_known_mileage FROM vehicles WHERE tenant_id = ? AND reg_number = 'AFX 1024'")
+      .bind(tenantId)
       .first<{ id: number; last_known_mileage: number }>();
     const hilux = await db
-      .prepare("SELECT id, last_known_mileage FROM vehicles WHERE reg_number = 'AFZ 3340'")
+      .prepare("SELECT id, last_known_mileage FROM vehicles WHERE tenant_id = ? AND reg_number = 'AFZ 3340'")
+      .bind(tenantId)
       .first<{ id: number; last_known_mileage: number }>();
     const driver1 = await db
-      .prepare("SELECT id FROM drivers WHERE licence_number = 'ZW-884120'")
+      .prepare("SELECT id FROM drivers WHERE tenant_id = ? AND licence_number = 'ZW-884120'")
+      .bind(tenantId)
       .first<{ id: number }>();
     const driver2 = await db
-      .prepare("SELECT id FROM drivers WHERE licence_number = 'ZW-662019'")
+      .prepare("SELECT id FROM drivers WHERE tenant_id = ? AND licence_number = 'ZW-662019'")
+      .bind(tenantId)
       .first<{ id: number }>();
 
     if (recorderId && sedan && driver1) {
@@ -1033,10 +1276,10 @@ export async function seedPreviewDemoData(
 
       const t1 = await db
         .prepare(
-          `INSERT INTO trips (trip_type, vehicle_id, driver_id, status, client_name, created_at)
-           VALUES ('HIRE', ?, ?, 'CLOSED', 'Harare Logistics Pvt', ?)`
+          `INSERT INTO trips (tenant_id, trip_type, vehicle_id, driver_id, status, client_name, created_at)
+           VALUES (?, 'HIRE', ?, ?, 'CLOSED', 'Harare Logistics Pvt', ?)`
         )
-        .bind(sedan.id, driver1.id, outTime)
+        .bind(tenantId, sedan.id, driver1.id, outTime)
         .run();
 
       await db
@@ -1062,10 +1305,10 @@ export async function seedPreviewDemoData(
       const outTime = new Date(now.getTime() - 2 * 3_600_000).toISOString();
       const t2 = await db
         .prepare(
-          `INSERT INTO trips (trip_type, vehicle_id, driver_id, status, destination, reason, created_at)
-           VALUES ('ERRAND', ?, ?, 'OPEN', 'CBD Licensing Office', 'ZINARA & vehicle fitness disc renewal', ?)`
+          `INSERT INTO trips (tenant_id, trip_type, vehicle_id, driver_id, status, destination, reason, created_at)
+           VALUES (?, 'ERRAND', ?, ?, 'OPEN', 'CBD Licensing Office', 'ZINARA & vehicle fitness disc renewal', ?)`
         )
-        .bind(hilux.id, driver2.id, outTime)
+        .bind(tenantId, hilux.id, driver2.id, outTime)
         .run();
 
       await db
@@ -1118,14 +1361,25 @@ const DEFAULT_CHECKLIST_TEMPLATES: ReadonlyArray<{
   { code: 'service_book_manual', label: 'Service Book & Owner Manual', category: 'Keys & Docs', input_type: 'available_na', options: ['Available', 'N/A'], sort_order: 25 },
 ];
 
-export async function seedDefaultChecklistTemplates(db: D1DatabaseLike): Promise<void> {
+export async function seedDefaultChecklistTemplates(
+  db: D1DatabaseLike,
+  tenantId = 1
+): Promise<void> {
   for (const tpl of DEFAULT_CHECKLIST_TEMPLATES) {
     await db
       .prepare(
-        `INSERT OR IGNORE INTO checklist_item_templates (code, label, category, input_type, options_json, sort_order, is_default, active)
-         VALUES (?, ?, ?, ?, ?, ?, 1, 1)`
+        `INSERT OR IGNORE INTO checklist_item_templates (tenant_id, code, label, category, input_type, options_json, sort_order, is_default, active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)`
       )
-      .bind(tpl.code, tpl.label, tpl.category, tpl.input_type, JSON.stringify(tpl.options), tpl.sort_order)
+      .bind(
+        tenantId,
+        tpl.code,
+        tpl.label,
+        tpl.category,
+        tpl.input_type,
+        JSON.stringify(tpl.options),
+        tpl.sort_order
+      )
       .run();
   }
 }

@@ -24,6 +24,7 @@ import { api, ApiError } from '../lib/api';
 import {
   CACHE_KEYS,
   ONLINE_RECONNECTED_EVENT,
+  getScopedStorageKey,
   readCachedEntry,
   warmOfflineCaches,
   writeCachedEntry,
@@ -146,7 +147,7 @@ function readInitialOngoing(): { items: TripSummary[]; hydrated: boolean } {
     };
   }
   try {
-    const legacy = localStorage.getItem('fleet_secure_cache_home_ongoing');
+    const legacy = localStorage.getItem(getScopedStorageKey('cache_home_ongoing'));
     if (legacy) return { items: JSON.parse(legacy) as TripSummary[], hydrated: true };
   } catch {
     // Ignore cache parse error
@@ -212,7 +213,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       setOngoing(res.items);
       writeCachedEntry<TripSummary[]>('home_ongoing', res.items);
       try {
-        localStorage.setItem('fleet_secure_cache_home_ongoing', JSON.stringify(res.items));
+        localStorage.setItem(getScopedStorageKey('cache_home_ongoing'), JSON.stringify(res.items));
       } catch {
         // Ignore
       }
@@ -229,7 +230,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       }
       if (!items) {
         try {
-          const legacy = localStorage.getItem('fleet_secure_cache_home_ongoing');
+          const legacy = localStorage.getItem(getScopedStorageKey('cache_home_ongoing'));
           if (legacy) items = JSON.parse(legacy) as TripSummary[];
         } catch {
           // Ignore

@@ -168,10 +168,11 @@ export function registerSubhireRoutes(
 
   app.get('/subhires', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     const limit = Math.min(200, Math.max(1, Number(c.req.query('limit') || 50)));
     const statusFilter = String(c.req.query('status') || '').trim().toUpperCase();
-    const clauses: string[] = [];
-    const params: unknown[] = [];
+    const clauses: string[] = ['sr.tenant_id = ?'];
+    const params: unknown[] = [tenantId];
 
     if (actor.role === 'DRIVER') {
       clauses.push('sr.created_by = ?');
@@ -181,7 +182,7 @@ export function registerSubhireRoutes(
       clauses.push('sr.status = ?');
       params.push(statusFilter);
     }
-    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const whereSql = `WHERE ${clauses.join(' AND ')}`;
     params.push(limit);
 
     const { results } = await c.env.DB.prepare(
@@ -198,12 +199,13 @@ export function registerSubhireRoutes(
 
   app.get('/subhires/:id', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     const id = Number(c.req.param('id'));
     if (!Number.isInteger(id) || id <= 0) {
       return c.json({ error: 'Invalid subhire receipt ID.' }, 400);
     }
-    const row = await c.env.DB.prepare(`${SUBHIRE_SELECT} WHERE sr.id = ?`)
-      .bind(id)
+    const row = await c.env.DB.prepare(`${SUBHIRE_SELECT} WHERE sr.id = ? AND sr.tenant_id = ?`)
+      .bind(id, tenantId)
       .first<Record<string, unknown>>();
     if (!row) {
       return c.json({ error: 'Subhire receipt not found.' }, 404);
@@ -216,6 +218,7 @@ export function registerSubhireRoutes(
 
   app.post('/subhires', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     let body: CreateSubhirePayload;
     try {
       body = await c.req.json();
@@ -335,9 +338,9 @@ export function registerSubhireRoutes(
       }
 
       const existingVehicle = await c.env.DB.prepare(
-        'SELECT id, active FROM vehicles WHERE reg_number = ?'
+        'SELECT id, active FROM vehicles WHERE UPPER(reg_number) = ? AND tenant_id = ?'
       )
-        .bind(regNumber)
+        .bind(regNumber, tenantId)
         .first<{ id: number; active: number }>();
 
       if (existingVehicle) {
@@ -365,8 +368,8 @@ export function registerSubhireRoutes(
         saveToDirectory,
       };
     } else if (body.vehicle_id && Number.isInteger(Number(body.vehicle_id)) && Number(body.vehicle_id) > 0) {
-      existingVehicleRow = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ?')
-        .bind(Number(body.vehicle_id))
+      existingVehicleRow = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ? AND tenant_id = ?')
+        .bind(Number(body.vehicle_id), tenantId)
         .first<Record<string, unknown>>();
       if (!existingVehicleRow || Number(existingVehicleRow.active) !== 1) {
         return c.json({ error: 'The selected vehicle is inactive or does not exist.' }, 404);
@@ -385,9 +388,9 @@ export function registerSubhireRoutes(
     if (parsedChecklistId !== null) {
       const chkRow = await c.env.DB.prepare(
         `SELECT id, hirer_type, hirer_name, vehicle_id, reg_number, vehicle_type, hire_date, created_at, created_by, deleted_at
-         FROM checklists WHERE id = ?`
+         FROM checklists WHERE id = ? AND tenant_id = ?`
       )
-        .bind(parsedChecklistId)
+        .bind(parsedChecklistId, tenantId)
         .first<{
           id: number;
           hirer_type: string;
@@ -447,12 +450,13 @@ export function registerSubhireRoutes(
     if (newSubhireVehicleSpec) {
       const vIns = await c.env.DB.prepare(
         `INSERT INTO vehicles (
-           reg_number, vehicle_type, vehicle_class, make_model, colour, fuel_type,
+           tenant_id, reg_number, vehicle_type, vehicle_class, make_model, colour, fuel_type,
            condition, last_known_mileage, last_fuel_level, next_service_due_km, next_service_mileage, active
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
         .bind(
+          tenantId,
           newSubhireVehicleSpec.regNumber,
           newSubhireVehicleSpec.vehicleType,
           newSubhireVehicleSpec.vehicleClass,
@@ -469,12 +473,13 @@ export function registerSubhireRoutes(
         .run();
 
       const newVehicleId = Number(vIns.meta.last_row_id);
-      vehicleRow = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ?')
-        .bind(newVehicleId)
+      vehicleRow = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ? AND tenant_id = ?')
+        .bind(newVehicleId, tenantId)
         .first<Record<string, unknown>>();
       vehicleCreatedInline = true;
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -500,12 +505,12 @@ export function registerSubhireRoutes(
     } else {
       const nextMileage = Math.max(Number(existingVehicleRow!.last_known_mileage ?? 0), receivedMileage);
       await c.env.DB.prepare(
-        `UPDATE vehicles SET last_known_mileage = ?, last_fuel_level = ? WHERE id = ?`
+        `UPDATE vehicles SET last_known_mileage = ?, last_fuel_level = ? WHERE id = ? AND tenant_id = ?`
       )
-        .bind(nextMileage, fuelLevel, Number(existingVehicleRow!.id))
+        .bind(nextMileage, fuelLevel, Number(existingVehicleRow!.id), tenantId)
         .run();
-      vehicleRow = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ?')
-        .bind(Number(existingVehicleRow!.id))
+      vehicleRow = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ? AND tenant_id = ?')
+        .bind(Number(existingVehicleRow!.id), tenantId)
         .first<Record<string, unknown>>();
     }
 
@@ -514,13 +519,14 @@ export function registerSubhireRoutes(
 
     const ins = await c.env.DB.prepare(
       `INSERT INTO subhire_receipts (
-         vehicle_id, checklist_id, subhirer_name, representative, phone, address,
+         tenant_id, vehicle_id, checklist_id, subhirer_name, representative, phone, address,
          received_mileage, fuel_level, opening_checklist_by, notes, status, received_at, device_time, created_by,
          dashboard_photo_in, dashboard_photo_in_at
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?)`
     )
       .bind(
+        tenantId,
         vehicleId,
         linkedChecklistId,
         subhirerName,
@@ -540,8 +546,8 @@ export function registerSubhireRoutes(
       .run();
 
     const receiptId = Number(ins.meta.last_row_id);
-    const createdRow = await c.env.DB.prepare(`${SUBHIRE_SELECT} WHERE sr.id = ?`)
-      .bind(receiptId)
+    const createdRow = await c.env.DB.prepare(`${SUBHIRE_SELECT} WHERE sr.id = ? AND sr.tenant_id = ?`)
+      .bind(receiptId, tenantId)
       .first<Record<string, unknown>>();
     const receipt = mapSubhireRow(createdRow!);
     const mappedVehicle: Vehicle = mapVehicleRow({
@@ -551,6 +557,7 @@ export function registerSubhireRoutes(
     });
 
     await recordAudit(c.env.DB, {
+      tenantId,
       userId: actor.id,
       username: actor.username,
       userRole: actor.role,
@@ -585,14 +592,14 @@ export function registerSubhireRoutes(
           representative ? ` (Rep: ${representative})` : ''
         } at ${receivedMileage.toLocaleString()} km (Fuel ${fuelLevel}).`,
       },
-      { env: c.env }
+      { env: c.env, tenantId }
     );
 
     if (
       mappedVehicle.next_service_due_km !== null &&
       mappedVehicle.next_service_due_km !== undefined
     ) {
-      await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env });
+      await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env, tenantId });
     }
 
     return c.json({ receipt, vehicle: mappedVehicle }, 201);
@@ -600,13 +607,14 @@ export function registerSubhireRoutes(
 
   app.post('/subhires/:id/release', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     const receiptId = Number(c.req.param('id'));
     if (!Number.isInteger(receiptId) || receiptId <= 0) {
       return c.json({ error: 'Invalid subhire receipt ID.' }, 400);
     }
 
-    const existingRow = await c.env.DB.prepare(`${SUBHIRE_SELECT} WHERE sr.id = ?`)
-      .bind(receiptId)
+    const existingRow = await c.env.DB.prepare(`${SUBHIRE_SELECT} WHERE sr.id = ? AND sr.tenant_id = ?`)
+      .bind(receiptId, tenantId)
       .first<Record<string, unknown>>();
     if (!existingRow) {
       return c.json({ error: 'Subhire receipt record not found.' }, 404);
@@ -673,9 +681,9 @@ export function registerSubhireRoutes(
       }
       const chkRow = await c.env.DB.prepare(
         `SELECT id, hirer_type, hirer_name, vehicle_id, reg_number, vehicle_type, created_by, deleted_at
-         FROM checklists WHERE id = ?`
+         FROM checklists WHERE id = ? AND tenant_id = ?`
       )
-        .bind(candidateId)
+        .bind(candidateId, tenantId)
         .first<{
           id: number;
           hirer_type: string;
@@ -731,7 +739,7 @@ export function registerSubhireRoutes(
            release_device_time = ?,
            dashboard_photo_out = ?,
            dashboard_photo_out_at = ?
-       WHERE id = ?`
+       WHERE id = ? AND tenant_id = ?`
     )
       .bind(
         nextChecklistId,
@@ -744,15 +752,16 @@ export function registerSubhireRoutes(
         deviceTime,
         dashboardPhotoOut,
         dashboardPhotoOut ? nowIso : null,
-        receiptId
+        receiptId,
+        tenantId
       )
       .run();
 
     // Update vehicle odometer & fuel; archive subhired vehicle from active dispatch if no other active receipt remains
     const otherActive = await c.env.DB.prepare(
-      `SELECT COUNT(*) AS cnt FROM subhire_receipts WHERE vehicle_id = ? AND status = 'ACTIVE' AND id != ?`
+      `SELECT COUNT(*) AS cnt FROM subhire_receipts WHERE vehicle_id = ? AND tenant_id = ? AND status = 'ACTIVE' AND id != ?`
     )
-      .bind(existingReceipt.vehicle_id, receiptId)
+      .bind(existingReceipt.vehicle_id, tenantId, receiptId)
       .first<{ cnt: number }>();
     const isSubhiredVehicle = /\(subhired\)$/i.test(existingReceipt.make_model.trim());
     const shouldArchive = isSubhiredVehicle && Number(otherActive?.cnt ?? 0) === 0;
@@ -763,7 +772,7 @@ export function registerSubhireRoutes(
            last_closing_mileage = ?,
            last_fuel_level = ?,
            active = CASE WHEN ? = 1 THEN 0 ELSE active END
-       WHERE id = ?`
+       WHERE id = ? AND tenant_id = ?`
     )
       .bind(
         releaseMileage,
@@ -771,15 +780,16 @@ export function registerSubhireRoutes(
         releaseMileage,
         fuelOut,
         shouldArchive ? 1 : 0,
-        existingReceipt.vehicle_id
+        existingReceipt.vehicle_id,
+        tenantId
       )
       .run();
 
-    const updatedRow = await c.env.DB.prepare(`${SUBHIRE_SELECT} WHERE sr.id = ?`)
-      .bind(receiptId)
+    const updatedRow = await c.env.DB.prepare(`${SUBHIRE_SELECT} WHERE sr.id = ? AND sr.tenant_id = ?`)
+      .bind(receiptId, tenantId)
       .first<Record<string, unknown>>();
-    const vehicleRow = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ?')
-      .bind(existingReceipt.vehicle_id)
+    const vehicleRow = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ? AND tenant_id = ?')
+      .bind(existingReceipt.vehicle_id, tenantId)
       .first<Record<string, unknown>>();
 
     const receipt = mapSubhireRow(updatedRow!);
@@ -790,6 +800,7 @@ export function registerSubhireRoutes(
     });
 
     await recordAudit(c.env.DB, {
+      tenantId,
       userId: actor.id,
       username: actor.username,
       userRole: actor.role,
@@ -827,7 +838,7 @@ export function registerSubhireRoutes(
         title: `Subhired Vehicle Released: ${receipt.reg_number}`,
         body: `${actor.full_name} released ${receipt.reg_number} (${receipt.make_model}) back to owner ${receipt.subhirer_name} at ${releaseMileage.toLocaleString()} km (Fuel ${fuelOut}).`,
       },
-      { env: c.env }
+      { env: c.env, tenantId }
     );
 
     return c.json({ receipt, vehicle: mappedVehicle });

@@ -41,6 +41,11 @@ import type {
   VehicleMaintenanceLog,
   VehicleServiceDueSummary,
 } from '../shared/types';
+import {
+  clearTenantCachesAndDrafts,
+  computeCacheScope,
+  setActiveCacheScope,
+} from './offlineCache';
 import { notifyMaintenanceUpdated, requestNotificationsRefresh } from './pushNotifications';
 
 export class ApiError extends Error {
@@ -101,9 +106,17 @@ export function setCachedUser(user: UserPublic | null): void {
   try {
     if (typeof localStorage === 'undefined') return;
     if (user) {
+      const prev = getCachedUser();
+      if (prev && computeCacheScope(prev) !== computeCacheScope(user)) {
+        clearTenantCachesAndDrafts();
+        setCachedSettings(null);
+        setCachedPublicBranding(null);
+      }
+      setActiveCacheScope(user);
       localStorage.setItem(CACHED_USER_KEY, JSON.stringify(user));
     } else {
       localStorage.removeItem(CACHED_USER_KEY);
+      setActiveCacheScope(null);
     }
   } catch {
     // Ignore storage errors
@@ -174,6 +187,8 @@ export function setCachedPublicBranding(branding: PublicBranding | null): void {
 export function clearCachedSession(): void {
   setSessionToken(null);
   setCachedUser(null);
+  setCachedSettings(null);
+  clearTenantCachesAndDrafts();
 }
 
 export async function checkServerReachable(timeoutMs = 3000): Promise<boolean> {
@@ -266,10 +281,11 @@ export const api = {
     }>('/auth/preview-status'),
 
   signupAdmin: async (payload: {
+    company_name: string;
     full_name: string;
     username: string;
     pin: string;
-    load_demo_data: boolean;
+    load_demo_data?: boolean;
   }) => {
     const res = await request<{
       user: UserPublic;
@@ -279,6 +295,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+    clearTenantCachesAndDrafts();
+    setCachedSettings(null);
+    setCachedPublicBranding(null);
     if (res.sessionToken) setSessionToken(res.sessionToken);
     setCachedUser(res.user);
     return res;
@@ -307,6 +326,7 @@ export const api = {
       });
     } finally {
       clearCachedSession();
+      setCachedPublicBranding(null);
     }
   },
 
@@ -561,9 +581,9 @@ export const api = {
 
   createDriver: (payload: {
     full_name: string;
-    licence_number?: string | null;
+    licence_number: string;
     licence_code?: string | null;
-    phone: string;
+    phone?: string;
     address?: string;
     licence_expiry?: string | null;
     licence_document?: string | null;

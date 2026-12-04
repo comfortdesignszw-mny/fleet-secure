@@ -11,7 +11,12 @@ import {
   Lock,
 } from 'lucide-react';
 import { api, ApiError, getCachedSettings } from '../lib/api';
-import { CACHE_KEYS, ONLINE_RECONNECTED_EVENT, readCachedEntry } from '../lib/offlineCache';
+import {
+  CACHE_KEYS,
+  ONLINE_RECONNECTED_EVENT,
+  getScopedStorageKey,
+  readCachedEntry,
+} from '../lib/offlineCache';
 import {
   OFFLINE_SYNCED_EVENT,
   enqueueOfflineEntry,
@@ -65,11 +70,11 @@ interface InDraft {
 
 function readInitialOpenTrips(tripType: TripType): { items: TripSummary[]; hydrated: boolean } {
   try {
-    const cached = localStorage.getItem(`fleet_secure_cache_open_trips_${tripType}`);
+    const cached = localStorage.getItem(getScopedStorageKey(`cache_open_trips_${tripType}`));
     if (cached) {
       return { items: JSON.parse(cached) as TripSummary[], hydrated: true };
     }
-    const homeOngoing = localStorage.getItem('fleet_secure_cache_home_ongoing');
+    const homeOngoing = localStorage.getItem(getScopedStorageKey('cache_home_ongoing'));
     if (homeOngoing) {
       const parsed = (JSON.parse(homeOngoing) as TripSummary[]).filter(
         (t) => t.trip_type === tripType
@@ -91,7 +96,7 @@ export const TripInForm: React.FC<TripInFormProps> = ({
   onSavedAndOpenChecklist,
   onQueued,
 }) => {
-  const draftKey = `fleet_secure_draft_in_${tripType}`;
+  const draftKey = getScopedStorageKey(`draft_in_${tripType}`);
   const [initialCache] = useState(() => readInitialOpenTrips(tripType));
 
   const [openTrips, setOpenTrips] = useState<TripSummary[]>(() => initialCache.items);
@@ -152,7 +157,7 @@ export const TripInForm: React.FC<TripInFormProps> = ({
 
   useEffect(() => {
     let active = true;
-    const openCacheKey = `fleet_secure_cache_open_trips_${tripType}`;
+    const openCacheKey = getScopedStorageKey(`cache_open_trips_${tripType}`);
     const cachedSettingsFallback = getCachedSettings() ?? DEFAULT_SETTINGS;
     setSettings(cachedSettingsFallback);
 
@@ -180,7 +185,7 @@ export const TripInForm: React.FC<TripInFormProps> = ({
               setOpenTrips(JSON.parse(cached) as TripSummary[]);
               return;
             }
-            const homeOngoing = localStorage.getItem('fleet_secure_cache_home_ongoing');
+            const homeOngoing = localStorage.getItem(getScopedStorageKey('cache_home_ongoing'));
             if (homeOngoing) {
               const parsed = (JSON.parse(homeOngoing) as TripSummary[]).filter(
                 (t) => t.trip_type === tripType

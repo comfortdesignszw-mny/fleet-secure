@@ -19,6 +19,7 @@ import { api, ApiError } from '../lib/api';
 import {
   CACHE_KEYS,
   ONLINE_RECONNECTED_EVENT,
+  getScopedStorageKey,
   readCachedEntry,
   writeCachedEntry,
   type CachedVehicleDetail,
@@ -50,8 +51,6 @@ interface VehiclesViewProps {
   onOpenChecklist?: (checklistId: number) => void;
   onOpenMaintenance?: () => void;
 }
-
-const LEGACY_CACHE_KEY = 'fleet_secure_cache_vehicles';
 
 function StatusIndicator({ status }: { status: DerivedStatus }) {
   if (status === 'Available') {
@@ -123,7 +122,7 @@ function readInitialVehiclesState(): { items: Vehicle[]; total: number; hydrated
     };
   }
   try {
-    const legacy = localStorage.getItem(LEGACY_CACHE_KEY);
+    const legacy = localStorage.getItem(getScopedStorageKey('cache_vehicles'));
     if (legacy) {
       const parsed = JSON.parse(legacy) as Vehicle[];
       return {
@@ -271,7 +270,7 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
         });
       }
       try {
-        localStorage.setItem(LEGACY_CACHE_KEY, JSON.stringify(res.items));
+        localStorage.setItem(getScopedStorageKey('cache_vehicles'), JSON.stringify(res.items));
       } catch {
         // Ignore storage quota errors
       }
@@ -280,7 +279,7 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
         let rawList: Vehicle[] | null = cachedV2?.data.items ?? null;
         if (!rawList) {
           try {
-            const legacy = localStorage.getItem(LEGACY_CACHE_KEY);
+            const legacy = localStorage.getItem(getScopedStorageKey('cache_vehicles'));
             if (legacy) rawList = JSON.parse(legacy) as Vehicle[];
           } catch {
             // Ignore
@@ -505,7 +504,7 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
             setItems(nextList);
             setTotal(nextList.length);
             try {
-              localStorage.setItem(LEGACY_CACHE_KEY, JSON.stringify(nextList));
+              localStorage.setItem(getScopedStorageKey('cache_vehicles'), JSON.stringify(nextList));
             } catch {
               // Ignore quota errors
             }

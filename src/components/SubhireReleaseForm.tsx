@@ -15,7 +15,13 @@ import {
   Unlink,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import { CACHE_KEYS, ONLINE_RECONNECTED_EVENT, readCachedEntry, writeCachedEntry } from '../lib/offlineCache';
+import {
+  CACHE_KEYS,
+  ONLINE_RECONNECTED_EVENT,
+  getScopedStorageKey,
+  readCachedEntry,
+  writeCachedEntry,
+} from '../lib/offlineCache';
 import { OFFLINE_SYNCED_EVENT, enqueueOfflineEntry, isLikelyNetworkError } from '../lib/offlineQueue';
 import {
   evaluateChecklistVehicleMatch,
@@ -78,8 +84,6 @@ interface ReleaseDraft {
   linkedChecklist: LinkedChecklistBadge | null;
 }
 
-const DRAFT_KEY = 'fleet_secure_draft_subhire_release';
-
 export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
   user,
   initialReceiptId = null,
@@ -91,6 +95,7 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
   onSavedAndOpenChecklist,
   onQueued,
 }) => {
+  const draftKey = getScopedStorageKey('draft_subhire_release');
   const [initialSubhireCache] = useState(() =>
     readCachedEntry<SubhireReceipt[]>(CACHE_KEYS.subhiresActive)
   );
@@ -130,7 +135,7 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
   // Restore local draft on mount
   useEffect(() => {
     try {
-      const raw = localStorage.getItem(DRAFT_KEY);
+      const raw = localStorage.getItem(draftKey);
       if (raw) {
         const d = JSON.parse(raw) as Partial<ReleaseDraft>;
         if (!initialReceiptId && d.receiptId) setSelectedReceiptId(d.receiptId);
@@ -143,7 +148,7 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
     } catch {
       // Ignore draft parse error
     }
-  }, [initialReceiptId]);
+  }, [draftKey, initialReceiptId]);
 
   useEffect(() => {
     if (initialReceiptId) {
@@ -182,11 +187,11 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
       linkedChecklist,
     };
     try {
-      localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+      localStorage.setItem(draftKey, JSON.stringify(draft));
     } catch {
       // Ignore storage errors
     }
-  }, [selectedReceiptId, mileageOut, fuelOut, checklistBy, notes, linkedChecklist]);
+  }, [draftKey, selectedReceiptId, mileageOut, fuelOut, checklistBy, notes, linkedChecklist]);
 
   useEffect(() => {
     let active = true;
@@ -490,7 +495,7 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
         payload: { receipt_id: selectedReceipt.id, payload },
       });
       try {
-        localStorage.removeItem(DRAFT_KEY);
+        localStorage.removeItem(draftKey);
       } catch {
         // Ignore
       }
@@ -503,7 +508,7 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
     try {
       const res = await api.releaseSubhire(selectedReceipt.id, payload);
       try {
-        localStorage.removeItem(DRAFT_KEY);
+        localStorage.removeItem(draftKey);
       } catch {
         // Ignore
       }
@@ -539,7 +544,7 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
           payload: { receipt_id: selectedReceipt.id, payload },
         });
         try {
-          localStorage.removeItem(DRAFT_KEY);
+          localStorage.removeItem(draftKey);
         } catch {
           // Ignore
         }

@@ -3,6 +3,7 @@ import { sha256Hex } from './crypto';
 import type { D1DatabaseLike } from './types';
 
 export interface AuditInput {
+  tenantId?: number;
   userId: number | null;
   username: string;
   userRole: string;
@@ -48,6 +49,7 @@ export async function computeAuditRowHash(params: {
 }
 
 export async function recordAudit(db: D1DatabaseLike, input: AuditInput): Promise<void> {
+  const tenantId = input.tenantId ?? 1;
   const ts = input.ts ?? new Date().toISOString();
   const entityId = String(input.entityId);
   const oldJson = input.oldValue !== undefined && input.oldValue !== null ? JSON.stringify(input.oldValue) : null;
@@ -56,7 +58,8 @@ export async function recordAudit(db: D1DatabaseLike, input: AuditInput): Promis
   const userAgent = (input.userAgent ?? '').slice(0, 300);
 
   const lastRow = await db
-    .prepare('SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1')
+    .prepare('SELECT hash FROM audit_log WHERE tenant_id = ? ORDER BY id DESC LIMIT 1')
+    .bind(tenantId)
     .first<{ hash: string }>();
 
   const prevHash = lastRow?.hash ?? 'GENESIS';
@@ -78,10 +81,11 @@ export async function recordAudit(db: D1DatabaseLike, input: AuditInput): Promis
   await db
     .prepare(
       `INSERT INTO audit_log
-       (ts, user_id, username, user_role, action, entity, entity_id, old_json, new_json, ip, user_agent, prev_hash, hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (tenant_id, ts, user_id, username, user_role, action, entity, entity_id, old_json, new_json, ip, user_agent, prev_hash, hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
+      tenantId,
       ts,
       input.userId,
       input.username,
@@ -99,12 +103,13 @@ export async function recordAudit(db: D1DatabaseLike, input: AuditInput): Promis
     .run();
 }
 
-export async function verifyAuditChain(db: D1DatabaseLike): Promise<AuditVerifyResult> {
+export async function verifyAuditChain(db: D1DatabaseLike, tenantId = 1): Promise<AuditVerifyResult> {
   const { results } = await db
     .prepare(
       `SELECT id, ts, user_id, username, user_role, action, entity, entity_id, old_json, new_json, ip, user_agent, prev_hash, hash
-       FROM audit_log ORDER BY id ASC`
+       FROM audit_log WHERE tenant_id = ? ORDER BY id ASC`
     )
+    .bind(tenantId)
     .all<AuditLogEntry>();
 
   const checkedAt = new Date().toISOString();

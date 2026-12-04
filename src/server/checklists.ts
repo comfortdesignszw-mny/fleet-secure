@@ -321,8 +321,11 @@ function mapChecklistItemRow(row: Record<string, unknown>): ChecklistItem {
   };
 }
 
-async function getSettingsMap(db: D1DatabaseLike): Promise<AppSettings> {
-  const { results } = await db.prepare('SELECT key, value FROM settings').all<{ key: string; value: string }>();
+async function getSettingsMap(db: D1DatabaseLike, tenantId = 1): Promise<AppSettings> {
+  const { results } = await db
+    .prepare('SELECT key, value FROM settings WHERE tenant_id = ?')
+    .bind(tenantId)
+    .all<{ key: string; value: string }>();
   const merged: Record<string, string> = { ...DEFAULT_SETTINGS };
   for (const row of results) {
     merged[row.key] = row.value;
@@ -344,16 +347,20 @@ export const CHECKLIST_LIST_SELECT = `
   LEFT JOIN users ru ON ru.id = c.returned_by
 `;
 
-async function fetchChecklistDetail(db: D1DatabaseLike, checklistId: number): Promise<ChecklistDetail | null> {
+async function fetchChecklistDetail(
+  db: D1DatabaseLike,
+  checklistId: number,
+  tenantId: number
+): Promise<(ChecklistDetail & { tenant_id: number }) | null> {
   const row = await db
     .prepare(
       `SELECT c.*, cu.full_name AS created_by_name, ru.full_name AS returned_by_name
        FROM checklists c
        LEFT JOIN users cu ON cu.id = c.created_by
        LEFT JOIN users ru ON ru.id = c.returned_by
-       WHERE c.id = ? AND c.deleted_at IS NULL`
+       WHERE c.id = ? AND c.tenant_id = ? AND c.deleted_at IS NULL`
     )
-    .bind(checklistId)
+    .bind(checklistId, tenantId)
     .first<Record<string, unknown>>();
   if (!row) return null;
 
@@ -365,6 +372,7 @@ async function fetchChecklistDetail(db: D1DatabaseLike, checklistId: number): Pr
   const summary = mapChecklistSummaryRow(row);
   return {
     ...summary,
+    tenant_id: Number(row.tenant_id ?? tenantId),
     sketch: parseJsonSafe<ChecklistSketchData>(
       row.sketch_json,
       emptySketch(inferSketchKind(summary.vehicle_type))
@@ -384,8 +392,12 @@ async function fetchChecklistDetail(db: D1DatabaseLike, checklistId: number): Pr
 async function canAccessChecklist(
   db: D1DatabaseLike,
   actor: UserPublic,
-  checklist: { created_by: number; trip_id: number | null }
+  checklist: { created_by: number; trip_id: number | null; tenant_id?: number }
 ): Promise<boolean> {
+  const actorTenantId = actor.tenant_id ?? 1;
+  if (checklist.tenant_id !== undefined && checklist.tenant_id !== actorTenantId) {
+    return false;
+  }
   if (actor.role === 'ADMIN' || actor.role === 'SUPERVISOR' || actor.role === 'FLEET_MANAGER') {
     return true;
   }
@@ -394,8 +406,8 @@ async function canAccessChecklist(
   }
   if (actor.driver_id !== null && checklist.trip_id !== null) {
     const trip = await db
-      .prepare('SELECT driver_id FROM trips WHERE id = ?')
-      .bind(checklist.trip_id)
+      .prepare('SELECT driver_id FROM trips WHERE id = ? AND tenant_id = ?')
+      .bind(checklist.trip_id, actorTenantId)
       .first<{ driver_id: number }>();
     if (trip && Number(trip.driver_id) === actor.driver_id) {
       return true;
@@ -413,13 +425,14 @@ export function registerChecklistRoutes(
   // ---------------- CHECKLIST ITEM TEMPLATES ----------------
   app.get('/checklist-templates', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     const canSeeInactive =
       actor.role === 'ADMIN' || actor.role === 'SUPERVISOR' || actor.role === 'FLEET_MANAGER';
     const includeInactive = canSeeInactive && c.req.query('includeInactive') === '1';
     const sql = includeInactive
-      ? 'SELECT * FROM checklist_item_templates ORDER BY sort_order ASC, id ASC'
-      : 'SELECT * FROM checklist_item_templates WHERE active = 1 ORDER BY sort_order ASC, id ASC';
-    const { results } = await c.env.DB.prepare(sql).all<Record<string, unknown>>();
+      ? 'SELECT * FROM checklist_item_templates WHERE tenant_id = ? ORDER BY sort_order ASC, id ASC'
+      : 'SELECT * FROM checklist_item_templates WHERE tenant_id = ? AND active = 1 ORDER BY sort_order ASC, id ASC';
+    const { results } = await c.env.DB.prepare(sql).bind(tenantId).all<Record<string, unknown>>();
     return c.json({ items: results.map(mapTemplateRow) });
   });
 
@@ -430,6 +443,7 @@ export function registerChecklistRoutes(
     requireRole(['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       let body: {
         label?: string;
         category?: string;
@@ -466,18 +480,21 @@ export function registerChecklistRoutes(
       const code = `custom_${slug || 'item'}_${Date.now().toString(36)}`;
 
       const res = await c.env.DB.prepare(
-        `INSERT INTO checklist_item_templates (code, label, category, input_type, options_json, sort_order, is_default, active)
-         VALUES (?, ?, ?, ?, ?, ?, 0, 1)`
+        `INSERT INTO checklist_item_templates (tenant_id, code, label, category, input_type, options_json, sort_order, is_default, active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1)`
       )
-        .bind(code, label, category, inputType, JSON.stringify(options), sortOrder)
+        .bind(tenantId, code, label, category, inputType, JSON.stringify(options), sortOrder)
         .run();
 
-      const createdRow = await c.env.DB.prepare('SELECT * FROM checklist_item_templates WHERE id = ?')
-        .bind(res.meta.last_row_id)
+      const createdRow = await c.env.DB.prepare(
+        'SELECT * FROM checklist_item_templates WHERE id = ? AND tenant_id = ?'
+      )
+        .bind(res.meta.last_row_id, tenantId)
         .first<Record<string, unknown>>();
       const template = mapTemplateRow(createdRow!);
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -500,11 +517,14 @@ export function registerChecklistRoutes(
     requireRole(['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const id = Number(c.req.param('id'));
       if (!Number.isInteger(id) || id <= 0) return c.json({ error: 'Invalid template ID.' }, 400);
 
-      const oldRow = await c.env.DB.prepare('SELECT * FROM checklist_item_templates WHERE id = ?')
-        .bind(id)
+      const oldRow = await c.env.DB.prepare(
+        'SELECT * FROM checklist_item_templates WHERE id = ? AND tenant_id = ?'
+      )
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
       if (!oldRow) return c.json({ error: 'Checklist template not found.' }, 404);
       const oldTpl = mapTemplateRow(oldRow);
@@ -526,17 +546,20 @@ export function registerChecklistRoutes(
       }
 
       await c.env.DB.prepare(
-        `UPDATE checklist_item_templates SET label = ?, category = ?, sort_order = ?, active = ? WHERE id = ?`
+        `UPDATE checklist_item_templates SET label = ?, category = ?, sort_order = ?, active = ? WHERE id = ? AND tenant_id = ?`
       )
-        .bind(nextLabel, nextCat, nextSort, nextActive ? 1 : 0, id)
+        .bind(nextLabel, nextCat, nextSort, nextActive ? 1 : 0, id, tenantId)
         .run();
 
-      const updatedRow = await c.env.DB.prepare('SELECT * FROM checklist_item_templates WHERE id = ?')
-        .bind(id)
+      const updatedRow = await c.env.DB.prepare(
+        'SELECT * FROM checklist_item_templates WHERE id = ? AND tenant_id = ?'
+      )
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
       const template = mapTemplateRow(updatedRow!);
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -556,6 +579,7 @@ export function registerChecklistRoutes(
   // ---------------- CHECKLISTS LIST & DETAIL ----------------
   app.get('/checklists', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     const status = (c.req.query('status') || '').trim();
     const hirerType = (c.req.query('hirer_type') || '').trim().toLowerCase();
     const q = (c.req.query('q') || '').trim().toLowerCase();
@@ -563,13 +587,13 @@ export function registerChecklistRoutes(
     const tripId = Number(c.req.query('trip_id') || 0);
     const limit = Math.min(200, Math.max(1, Number(c.req.query('limit') || 50)));
 
-    const clauses: string[] = ['c.deleted_at IS NULL'];
-    const params: unknown[] = [];
+    const clauses: string[] = ['c.tenant_id = ?', 'c.deleted_at IS NULL'];
+    const params: unknown[] = [tenantId];
 
     if (actor.role === 'DRIVER') {
       if (actor.driver_id !== null) {
-        clauses.push('(c.created_by = ? OR c.trip_id IN (SELECT id FROM trips WHERE driver_id = ?))');
-        params.push(actor.id, actor.driver_id);
+        clauses.push('(c.created_by = ? OR c.trip_id IN (SELECT id FROM trips WHERE driver_id = ? AND tenant_id = ?))');
+        params.push(actor.id, actor.driver_id, tenantId);
       } else {
         clauses.push('c.created_by = ?');
         params.push(actor.id);
@@ -615,23 +639,26 @@ export function registerChecklistRoutes(
 
   app.get('/checklists/:id', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     const id = Number(c.req.param('id'));
     if (!Number.isInteger(id) || id <= 0) {
       return c.json({ error: 'Invalid checklist ID.' }, 400);
     }
-    const detail = await fetchChecklistDetail(c.env.DB, id);
+    const detail = await fetchChecklistDetail(c.env.DB, id, tenantId);
     if (!detail) {
       return c.json({ error: 'Checklist record not found.' }, 404);
     }
     if (!(await canAccessChecklist(c.env.DB, actor, detail))) {
       return c.json({ error: 'You do not have permission to view this checklist.' }, 403);
     }
-    return c.json({ checklist: detail });
+    const { tenant_id: _tid, ...publicChecklist } = detail;
+    return c.json({ checklist: publicChecklist });
   });
 
   // ---------------- CREATE NEW CHECKLIST (OUT STAGE) ----------------
   app.post('/checklists', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     let body: CreateChecklistPayload;
     try {
       body = await c.req.json();
@@ -740,9 +767,9 @@ export function registerChecklistRoutes(
       null;
     if (tripId !== null) {
       tripRow = await c.env.DB.prepare(
-        'SELECT id, driver_id, vehicle_id, checklist_id FROM trips WHERE id = ?'
+        'SELECT id, driver_id, vehicle_id, checklist_id FROM trips WHERE id = ? AND tenant_id = ?'
       )
-        .bind(tripId)
+        .bind(tripId, tenantId)
         .first<{ id: number; driver_id: number; vehicle_id: number; checklist_id: number | null }>();
       if (!tripRow) {
         return c.json({ error: 'Linked trip record was not found.' }, 404);
@@ -762,9 +789,9 @@ export function registerChecklistRoutes(
     let subhireRow: { id: number; vehicle_id: number; created_by: number } | null = null;
     if (rawSubhireId !== null) {
       subhireRow = await c.env.DB.prepare(
-        'SELECT id, vehicle_id, created_by FROM subhire_receipts WHERE id = ?'
+        'SELECT id, vehicle_id, created_by FROM subhire_receipts WHERE id = ? AND tenant_id = ?'
       )
-        .bind(rawSubhireId)
+        .bind(rawSubhireId, tenantId)
         .first<{ id: number; vehicle_id: number; created_by: number }>();
       if (!subhireRow) {
         return c.json({ error: 'Linked subhire receipt was not found.' }, 404);
@@ -802,8 +829,8 @@ export function registerChecklistRoutes(
         return c.json({ error: 'Enter make & model for the new vehicle.' }, 400);
       }
 
-      const dup = await c.env.DB.prepare('SELECT id FROM vehicles WHERE reg_number = ?')
-        .bind(reg)
+      const dup = await c.env.DB.prepare('SELECT id FROM vehicles WHERE UPPER(reg_number) = ? AND tenant_id = ?')
+        .bind(reg, tenantId)
         .first<{ id: number }>();
       if (dup) {
         return c.json(
@@ -825,20 +852,20 @@ export function registerChecklistRoutes(
           : nextServiceMileage;
 
       const vIns = await c.env.DB.prepare(
-        `INSERT INTO vehicles (reg_number, vehicle_type, vehicle_class, make_model, colour, fuel_type, condition, last_known_mileage, next_service_due_km, next_service_mileage, active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+        `INSERT INTO vehicles (tenant_id, reg_number, vehicle_type, vehicle_class, make_model, colour, fuel_type, condition, last_known_mileage, next_service_due_km, next_service_mileage, active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
       )
-        .bind(reg, vType, vClass, makeModel, colour, vFuel, vCondition, startKm, vNextDue, vNextDue)
+        .bind(tenantId, reg, vType, vClass, makeModel, colour, vFuel, vCondition, startKm, vNextDue, vNextDue)
         .run();
 
-      vehicleRow = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ?')
-        .bind(vIns.meta.last_row_id)
+      vehicleRow = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ? AND tenant_id = ?')
+        .bind(vIns.meta.last_row_id, tenantId)
         .first<Record<string, unknown>>();
       vehicleCreatedInline = true;
     } else if (body.vehicle_id || tripRow?.vehicle_id || subhireRow?.vehicle_id) {
       const targetVehicleId = Number(body.vehicle_id || tripRow?.vehicle_id || subhireRow?.vehicle_id);
-      vehicleRow = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ?')
-        .bind(targetVehicleId)
+      vehicleRow = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ? AND tenant_id = ?')
+        .bind(targetVehicleId, tenantId)
         .first<Record<string, unknown>>();
       if (!vehicleRow) {
         return c.json({ error: 'Selected vehicle was not found in the Vehicle Directory.' }, 404);
@@ -951,22 +978,23 @@ export function registerChecklistRoutes(
       });
     }
 
-    const settings = await getSettingsMap(c.env.DB);
+    const settings = await getSettingsMap(c.env.DB, tenantId);
     const declarationText = buildDeclarationText(settings.company_name);
     const notes = String(body.notes || '').trim();
 
     const ins = await c.env.DB.prepare(
       `INSERT INTO checklists (
-         trip_id, vehicle_id, status, hirer_type, hirer_name, representative, cell,
+         tenant_id, trip_id, vehicle_id, status, hirer_type, hirer_name, representative, cell,
          car_model, vehicle_type, colour, reg_number, hire_date, days, return_date,
          mileage_out, mileage_out_diff_warning, previous_closing_mileage, mileage_in,
          next_service_mileage, datetime_in, fuel_type, fuel_out, fuel_in,
          sketch_json, sketch_png_data_url, signatures_json, declaration_text, differences_json, notes,
          created_by
        )
-       VALUES (?, ?, 'out', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, NULL, ?, ?, ?, ?, '[]', ?, ?)`
+       VALUES (?, ?, ?, 'out', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, NULL, ?, ?, ?, ?, '[]', ?, ?)`
     )
       .bind(
+        tenantId,
         tripId,
         vehicleId,
         hirerType,
@@ -1024,38 +1052,39 @@ export function registerChecklistRoutes(
            next_service_mileage = COALESCE(?, next_service_mileage),
            next_service_due_km = COALESCE(?, next_service_due_km),
            last_known_mileage = CASE WHEN ? > last_known_mileage THEN ? ELSE last_known_mileage END
-       WHERE id = ?`
+       WHERE id = ? AND tenant_id = ?`
     )
-      .bind(colour, fuelType, nextServiceMileage, nextServiceMileage, mileageOut, mileageOut, vehicleId)
+      .bind(colour, fuelType, nextServiceMileage, nextServiceMileage, mileageOut, mileageOut, vehicleId, tenantId)
       .run();
 
     if (tripId !== null && tripRow !== null) {
       let existingActiveChecklistId: number | null = null;
       if (tripRow.checklist_id !== null && Number(tripRow.checklist_id) > 0) {
         const activeChk = await c.env.DB.prepare(
-          'SELECT id FROM checklists WHERE id = ? AND deleted_at IS NULL'
+          'SELECT id FROM checklists WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL'
         )
-          .bind(tripRow.checklist_id)
+          .bind(tripRow.checklist_id, tenantId)
           .first<{ id: number }>();
         existingActiveChecklistId = activeChk?.id ?? null;
       }
       if (existingActiveChecklistId === null) {
-        await c.env.DB.prepare(`UPDATE trips SET checklist_id = ? WHERE id = ?`)
-          .bind(checklistId, tripId)
+        await c.env.DB.prepare(`UPDATE trips SET checklist_id = ? WHERE id = ? AND tenant_id = ?`)
+          .bind(checklistId, tripId, tenantId)
           .run();
       }
     }
     if (subhireRow !== null) {
       await c.env.DB.prepare(
-        `UPDATE subhire_receipts SET checklist_id = COALESCE(checklist_id, ?) WHERE id = ?`
+        `UPDATE subhire_receipts SET checklist_id = COALESCE(checklist_id, ?) WHERE id = ? AND tenant_id = ?`
       )
-        .bind(checklistId, subhireRow.id)
+        .bind(checklistId, subhireRow.id, tenantId)
         .run();
     }
 
-    const detail = await fetchChecklistDetail(c.env.DB, checklistId);
+    const detail = await fetchChecklistDetail(c.env.DB, checklistId, tenantId);
 
     await recordAudit(c.env.DB, {
+      tenantId,
       userId: actor.id,
       username: actor.username,
       userRole: actor.role,
@@ -1094,30 +1123,33 @@ export function registerChecklistRoutes(
         body: `${actor.full_name} completed OUT checklist #${checklistId} for ${regNumber} (${hirerName}, ${mileageOut.toLocaleString()} km${mileageDiffWarning ? `, differs from previous closing ${prevClosing.toLocaleString()} km` : ''}).`,
         tripId,
       },
-      { env: c.env, roles: ['ADMIN', 'SUPERVISOR'] }
+      { env: c.env, roles: ['ADMIN', 'SUPERVISOR'], tenantId }
     );
 
     if (nextServiceMileage !== null) {
-      await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env });
+      await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env, tenantId });
     }
 
-    return c.json({ checklist: detail }, 201);
+    const { tenant_id: _tid, ...publicDetail } = detail!;
+    return c.json({ checklist: publicDetail }, 201);
   });
 
   // ---------------- ADD CUSTOM ITEM TO OPEN CHECKLIST ----------------
   app.post('/checklists/:id/items', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     const checklistId = Number(c.req.param('id'));
     if (!Number.isInteger(checklistId) || checklistId <= 0) {
       return c.json({ error: 'Invalid checklist ID.' }, 400);
     }
 
     const parent = await c.env.DB.prepare(
-      'SELECT id, status, deleted_at, created_by, trip_id FROM checklists WHERE id = ?'
+      'SELECT id, tenant_id, status, deleted_at, created_by, trip_id FROM checklists WHERE id = ? AND tenant_id = ?'
     )
-      .bind(checklistId)
+      .bind(checklistId, tenantId)
       .first<{
         id: number;
+        tenant_id: number;
         status: string;
         deleted_at: string | null;
         created_by: number;
@@ -1183,6 +1215,7 @@ export function registerChecklistRoutes(
     const item = mapChecklistItemRow(itemRow!);
 
     await recordAudit(c.env.DB, {
+      tenantId,
       userId: actor.id,
       username: actor.username,
       userRole: actor.role,
@@ -1200,12 +1233,13 @@ export function registerChecklistRoutes(
   // ---------------- COMPLETE RETURN (IN STAGE) ----------------
   app.post('/checklists/:id/complete', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     const checklistId = Number(c.req.param('id'));
     if (!Number.isInteger(checklistId) || checklistId <= 0) {
       return c.json({ error: 'Invalid checklist ID.' }, 400);
     }
 
-    const existing = await fetchChecklistDetail(c.env.DB, checklistId);
+    const existing = await fetchChecklistDetail(c.env.DB, checklistId, tenantId);
     if (!existing) {
       return c.json({ error: 'Checklist not found.' }, 404);
     }
@@ -1365,7 +1399,7 @@ export function registerChecklistRoutes(
            notes = ?,
            returned_by = ?,
            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-       WHERE id = ?`
+       WHERE id = ? AND tenant_id = ?`
     )
       .bind(
         mileageIn,
@@ -1379,7 +1413,8 @@ export function registerChecklistRoutes(
         JSON.stringify(differences),
         nextNotes,
         actor.id,
-        checklistId
+        checklistId,
+        tenantId
       )
       .run();
 
@@ -1392,7 +1427,7 @@ export function registerChecklistRoutes(
            colour = COALESCE(?, colour),
            next_service_mileage = COALESCE(?, next_service_mileage),
            next_service_due_km = COALESCE(?, next_service_due_km)
-       WHERE id = ?`
+       WHERE id = ? AND tenant_id = ?`
     )
       .bind(
         mileageIn,
@@ -1402,14 +1437,16 @@ export function registerChecklistRoutes(
         nextColour,
         nextServiceMileage,
         nextServiceMileage,
-        existing.vehicle_id
+        existing.vehicle_id,
+        tenantId
       )
       .run();
 
-    const completed = await fetchChecklistDetail(c.env.DB, checklistId);
+    const completed = await fetchChecklistDetail(c.env.DB, checklistId, tenantId);
     const hasInspectionDiffs = differences.some((d) => d.kind === 'item' || d.kind === 'sketch');
 
     await recordAudit(c.env.DB, {
+      tenantId,
       userId: actor.id,
       username: actor.username,
       userRole: actor.role,
@@ -1440,12 +1477,13 @@ export function registerChecklistRoutes(
         body: `${actor.full_name} completed IN checklist #${checklistId} for ${existing.reg_number} at ${mileageIn.toLocaleString()} km.${hasInspectionDiffs ? ` ${differences.length} difference(s) flagged between OUT and IN.` : ''}`,
         tripId: existing.trip_id,
       },
-      { env: c.env, roles: ['ADMIN', 'SUPERVISOR'] }
+      { env: c.env, roles: ['ADMIN', 'SUPERVISOR'], tenantId }
     );
 
-    await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env });
+    await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env, tenantId });
 
-    return c.json({ checklist: completed });
+    const { tenant_id: _completedTid, ...publicCompleted } = completed!;
+    return c.json({ checklist: publicCompleted });
   });
 
   // ---------------- ADMIN AMEND CHECKLIST ----------------
@@ -1456,12 +1494,13 @@ export function registerChecklistRoutes(
     requireRole(['ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const checklistId = Number(c.req.param('id'));
       if (!Number.isInteger(checklistId) || checklistId <= 0) {
         return c.json({ error: 'Invalid checklist ID.' }, 400);
       }
 
-      const existing = await fetchChecklistDetail(c.env.DB, checklistId);
+      const existing = await fetchChecklistDetail(c.env.DB, checklistId, tenantId);
       if (!existing) {
         return c.json({ error: 'Checklist not found.' }, 404);
       }
@@ -1540,14 +1579,15 @@ export function registerChecklistRoutes(
         `UPDATE checklists
          SET hirer_name = ?, representative = ?, cell = ?, colour = ?, hire_date = ?, days = ?, return_date = ?, notes = ?,
              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-         WHERE id = ?`
+         WHERE id = ? AND tenant_id = ?`
       )
-        .bind(nextHirer, nextRep, nextCell, nextColour, nextHireDate, nextDays, nextReturnDate, nextNotes, checklistId)
+        .bind(nextHirer, nextRep, nextCell, nextColour, nextHireDate, nextDays, nextReturnDate, nextNotes, checklistId, tenantId)
         .run();
 
-      const updated = await fetchChecklistDetail(c.env.DB, checklistId);
+      const updated = await fetchChecklistDetail(c.env.DB, checklistId, tenantId);
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -1577,7 +1617,8 @@ export function registerChecklistRoutes(
         userAgent: getUserAgent(c),
       });
 
-      return c.json({ checklist: updated });
+      const { tenant_id: _updTid, ...publicUpdated } = updated!;
+      return c.json({ checklist: publicUpdated });
     }
   );
 
@@ -1589,15 +1630,16 @@ export function registerChecklistRoutes(
     requireRole(['ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const checklistId = Number(c.req.param('id'));
       if (!Number.isInteger(checklistId) || checklistId <= 0) {
         return c.json({ error: 'Invalid checklist ID.' }, 400);
       }
 
       const existing = await c.env.DB.prepare(
-        'SELECT id, reg_number, hirer_name, status, deleted_at FROM checklists WHERE id = ?'
+        'SELECT id, reg_number, hirer_name, status, deleted_at FROM checklists WHERE id = ? AND tenant_id = ?'
       )
-        .bind(checklistId)
+        .bind(checklistId, tenantId)
         .first<{ id: number; reg_number: string; hirer_name: string; status: string; deleted_at: string | null }>();
 
       if (!existing || existing.deleted_at) {
@@ -1605,11 +1647,12 @@ export function registerChecklistRoutes(
       }
 
       const deletedAt = new Date().toISOString();
-      await c.env.DB.prepare('UPDATE checklists SET deleted_at = ?, deleted_by = ? WHERE id = ?')
-        .bind(deletedAt, actor.id, checklistId)
+      await c.env.DB.prepare('UPDATE checklists SET deleted_at = ?, deleted_by = ? WHERE id = ? AND tenant_id = ?')
+        .bind(deletedAt, actor.id, checklistId, tenantId)
         .run();
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -1629,11 +1672,12 @@ export function registerChecklistRoutes(
   // ---------------- CHECKLIST PDF EXPORT ----------------
   app.get('/checklists/:id/pdf', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     const checklistId = Number(c.req.param('id'));
     if (!Number.isInteger(checklistId) || checklistId <= 0) {
       return c.json({ error: 'Invalid checklist ID.' }, 400);
     }
-    const detail = await fetchChecklistDetail(c.env.DB, checklistId);
+    const detail = await fetchChecklistDetail(c.env.DB, checklistId, tenantId);
     if (!detail) {
       return c.json({ error: 'Checklist not found.' }, 404);
     }
@@ -1641,7 +1685,7 @@ export function registerChecklistRoutes(
       return c.json({ error: 'You do not have permission to export this checklist.' }, 403);
     }
 
-    const settings = await getSettingsMap(c.env.DB);
+    const settings = await getSettingsMap(c.env.DB, tenantId);
     const sketchSummary: string[] = [
       `Silhouette: ${detail.sketch.vehicle_kind.toUpperCase()}`,
       `OUT: ${

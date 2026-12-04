@@ -28,6 +28,7 @@ import {
 import {
   CACHE_KEYS,
   ONLINE_RECONNECTED_EVENT,
+  getScopedStorageKey,
   readCachedEntry,
   stripHeavyDriverDocuments,
   writeCachedEntry,
@@ -54,8 +55,6 @@ interface DriversViewProps {
   onOpenChecklist?: (checklistId: number) => void;
   onCreateDriverLogin?: (driver: { id: number; full_name: string }) => void;
 }
-
-const LEGACY_CACHE_KEY = 'fleet_secure_cache_drivers';
 
 function DriverStatusText({ status }: { status: DerivedStatus }) {
   if (status === 'Available') {
@@ -107,7 +106,7 @@ function LicenceExpiryIndicator({
   return <span className="text-sm text-slate-400">Not recorded</span>;
 }
 
-function readInitialDriversState(): {
+function readInitialDriversState(canManage: boolean): {
   items: Driver[];
   total: number;
   expiringCount: number;
@@ -120,13 +119,13 @@ function readInitialDriversState(): {
     return {
       items: active.slice(0, 25),
       total: active.length,
-      expiringCount: cachedV2.data.expiringCount ?? 0,
-      missingDocsCount: cachedV2.data.missingDocsCount ?? 0,
+      expiringCount: canManage ? cachedV2.data.expiringCount ?? 0 : 0,
+      missingDocsCount: canManage ? cachedV2.data.missingDocsCount ?? 0 : 0,
       hydrated: true,
     };
   }
   try {
-    const legacy = localStorage.getItem(LEGACY_CACHE_KEY);
+    const legacy = localStorage.getItem(getScopedStorageKey('cache_drivers'));
     if (legacy) {
       const parsed = JSON.parse(legacy) as Driver[];
       return {
@@ -152,9 +151,10 @@ export const DriversView: React.FC<DriversViewProps> = ({
 }) => {
   const canManage =
     userRole === 'SUPERVISOR' || userRole === 'FLEET_MANAGER' || userRole === 'ADMIN';
+  const isDriverRole = userRole === 'DRIVER';
   const canSeeMissingDocWarnings = canManage;
   const isAdmin = userRole === 'ADMIN';
-  const [initialCache] = useState(() => readInitialDriversState());
+  const [initialCache] = useState(() => readInitialDriversState(canManage));
 
   const [items, setItems] = useState<Driver[]>(() => initialCache.items);
   const [total, setTotal] = useState(() => initialCache.total);
@@ -244,7 +244,12 @@ export const DriversView: React.FC<DriversViewProps> = ({
       const filtered = rawList.filter((d) => {
         if (!includeInactive && !d.active) return false;
         if (statusFilter && d.derived_status !== statusFilter) return false;
-        if (expiringOnly && d.licence_status !== 'EXPIRING_SOON' && d.licence_status !== 'EXPIRED') {
+        if (
+          canManage &&
+          expiringOnly &&
+          d.licence_status !== 'EXPIRING_SOON' &&
+          d.licence_status !== 'EXPIRED'
+        ) {
           return false;
         }
         if (
@@ -255,25 +260,29 @@ export const DriversView: React.FC<DriversViewProps> = ({
           return false;
         }
         if (q) {
-          const hay = [
-            d.full_name,
-            d.licence_number ?? '',
-            d.licence_code ?? '',
-            d.ddc_number ?? '',
-            d.retest_cert_number ?? '',
-            d.medical_cert_number ?? '',
-            d.phone,
-          ]
-            .join(' ')
-            .toLowerCase();
+          const hay = isDriverRole
+            ? d.full_name.toLowerCase()
+            : [
+                d.full_name,
+                d.licence_number ?? '',
+                d.licence_code ?? '',
+                d.ddc_number ?? '',
+                d.retest_cert_number ?? '',
+                d.medical_cert_number ?? '',
+                d.phone,
+              ]
+                .join(' ')
+                .toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
       });
       const activeList = rawList.filter((d) => d.active);
-      const expCount = activeList.filter(
-        (d) => d.licence_status === 'EXPIRING_SOON' || d.licence_status === 'EXPIRED'
-      ).length;
+      const expCount = canManage
+        ? activeList.filter(
+            (d) => d.licence_status === 'EXPIRING_SOON' || d.licence_status === 'EXPIRED'
+          ).length
+        : 0;
       const missCount = canSeeMissingDocWarnings
         ? activeList.filter((d) => (d.missing_documents ?? getDriverMissingDocuments(d)).length > 0)
             .length
@@ -286,10 +295,21 @@ export const DriversView: React.FC<DriversViewProps> = ({
         missingDocsCount: missCount,
       };
     },
-    [query, statusFilter, expiringOnly, missingDocsOnly, canSeeMissingDocWarnings, includeInactive, page]
+    [
+      query,
+      statusFilter,
+      expiringOnly,
+      missingDocsOnly,
+      canManage,
+      isDriverRole,
+      canSeeMissingDocWarnings,
+      includeInactive,
+      page,
+    ]
   );
 
   const fetchDrivers = useCallback(async () => {
+    const scopedLegacyKey = getScopedStorageKey('cache_drivers');
     const cachedV2 = readCachedEntry<CachedDriversPayload>(CACHE_KEYS.driversAll);
     if (!cachedV2 && items.length === 0) {
       setLoading(true);
@@ -299,8 +319,8 @@ export const DriversView: React.FC<DriversViewProps> = ({
       const res = await api.listDrivers({
         q: query,
         status: statusFilter,
-        expiring: expiringOnly,
-        includeInactive,
+        expiring: canManage ? expiringOnly : false,
+        includeInactive: canManage ? includeInactive : false,
         page,
         limit,
       });
@@ -310,8 +330,8 @@ export const DriversView: React.FC<DriversViewProps> = ({
           : res.items;
       setItems(list);
       setTotal(missingDocsOnly && canSeeMissingDocWarnings ? list.length : res.total);
-      setExpiringCount(res.expiringCount);
-      setMissingDocsCount(res.missingDocsCount ?? 0);
+      setExpiringCount(canManage ? res.expiringCount : 0);
+      setMissingDocsCount(canManage ? res.missingDocsCount ?? 0 : 0);
 
       // Update unified offline cache snapshot when viewing the unfiltered first page
       if (!query && !statusFilter && !expiringOnly && !missingDocsOnly && page === 1) {
@@ -326,13 +346,13 @@ export const DriversView: React.FC<DriversViewProps> = ({
         writeCachedEntry<CachedDriversPayload>(CACHE_KEYS.driversAll, {
           items: merged,
           total: includeInactive ? res.total : merged.length,
-          expiringCount: res.expiringCount,
-          missingDocsCount: res.missingDocsCount,
+          expiringCount: canManage ? res.expiringCount : 0,
+          missingDocsCount: canManage ? res.missingDocsCount : 0,
         });
       }
       try {
         localStorage.setItem(
-          LEGACY_CACHE_KEY,
+          scopedLegacyKey,
           JSON.stringify(res.items.map(stripHeavyDriverDocuments))
         );
       } catch {
@@ -343,7 +363,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
         let rawList: Driver[] | null = cachedV2?.data.items ?? null;
         if (!rawList) {
           try {
-            const legacy = localStorage.getItem(LEGACY_CACHE_KEY);
+            const legacy = localStorage.getItem(scopedLegacyKey);
             if (legacy) rawList = JSON.parse(legacy) as Driver[];
           } catch {
             // Ignore parse error
@@ -369,6 +389,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
     statusFilter,
     expiringOnly,
     missingDocsOnly,
+    canManage,
     canSeeMissingDocWarnings,
     includeInactive,
     page,
@@ -376,47 +397,51 @@ export const DriversView: React.FC<DriversViewProps> = ({
     items.length,
   ]);
 
-  const loadDriverDetail = useCallback(async (id: number) => {
-    setSelectedId(id);
-    const cachedDetail = readCachedEntry<CachedDriverDetail>(CACHE_KEYS.driverDetail(id));
-    if (cachedDetail) {
-      setDetailDriver(cachedDetail.data.driver);
-      setDetailTrips(cachedDetail.data.trips);
-      setDetailLoading(false);
-    } else {
-      setDetailLoading(true);
-    }
-    setError(null);
-    try {
-      const res = await api.getDriver(id);
-      setDetailDriver(res.driver);
-      setDetailTrips(res.trips);
-      writeCachedEntry<CachedDriverDetail>(CACHE_KEYS.driverDetail(id), {
-        driver: res.driver,
-        trips: res.trips,
-      });
-    } catch (err) {
-      if (isLikelyNetworkError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-        if (cachedDetail) {
-          setDetailDriver(cachedDetail.data.driver);
-          setDetailTrips(cachedDetail.data.trips);
-        } else {
-          const cachedList = readCachedEntry<CachedDriversPayload>(CACHE_KEYS.driversAll);
-          const listMatch = cachedList?.data.items.find((d) => d.id === id);
-          if (listMatch) {
-            setDetailDriver(listMatch);
-            setDetailTrips([]);
-          } else {
-            setError('This driver’s details have not been cached locally yet.');
-          }
-        }
+  const loadDriverDetail = useCallback(
+    async (id: number) => {
+      if (!canManage) return;
+      setSelectedId(id);
+      const cachedDetail = readCachedEntry<CachedDriverDetail>(CACHE_KEYS.driverDetail(id));
+      if (cachedDetail) {
+        setDetailDriver(cachedDetail.data.driver);
+        setDetailTrips(cachedDetail.data.trips);
+        setDetailLoading(false);
       } else {
-        setError(err instanceof ApiError ? err.message : 'Could not load driver details.');
+        setDetailLoading(true);
       }
-    } finally {
-      setDetailLoading(false);
-    }
-  }, []);
+      setError(null);
+      try {
+        const res = await api.getDriver(id);
+        setDetailDriver(res.driver);
+        setDetailTrips(res.trips);
+        writeCachedEntry<CachedDriverDetail>(CACHE_KEYS.driverDetail(id), {
+          driver: res.driver,
+          trips: res.trips,
+        });
+      } catch (err) {
+        if (isLikelyNetworkError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+          if (cachedDetail) {
+            setDetailDriver(cachedDetail.data.driver);
+            setDetailTrips(cachedDetail.data.trips);
+          } else {
+            const cachedList = readCachedEntry<CachedDriversPayload>(CACHE_KEYS.driversAll);
+            const listMatch = cachedList?.data.items.find((d) => d.id === id);
+            if (listMatch) {
+              setDetailDriver(listMatch);
+              setDetailTrips([]);
+            } else {
+              setError('This driver’s details have not been cached locally yet.');
+            }
+          }
+        } else {
+          setError(err instanceof ApiError ? err.message : 'Could not load driver details.');
+        }
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    [canManage]
+  );
 
   useEffect(() => {
     fetchDrivers();
@@ -425,7 +450,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
   useEffect(() => {
     const refreshOnReconnect = () => {
       void fetchDrivers();
-      if (selectedId !== null && selectedId > 0) {
+      if (canManage && selectedId !== null && selectedId > 0) {
         void loadDriverDetail(selectedId);
       }
     };
@@ -435,13 +460,13 @@ export const DriversView: React.FC<DriversViewProps> = ({
       window.removeEventListener(OFFLINE_SYNCED_EVENT, refreshOnReconnect);
       window.removeEventListener(ONLINE_RECONNECTED_EVENT, refreshOnReconnect);
     };
-  }, [fetchDrivers, loadDriverDetail, selectedId]);
+  }, [fetchDrivers, loadDriverDetail, selectedId, canManage]);
 
   useEffect(() => {
-    if (initialDriverId) {
+    if (initialDriverId && canManage) {
       loadDriverDetail(initialDriverId);
     }
-  }, [initialDriverId, loadDriverDetail]);
+  }, [initialDriverId, canManage, loadDriverDetail]);
 
   const openCreateModal = () => {
     setEditingDriver(null);
@@ -514,7 +539,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
     setSaving(true);
     try {
       const cleanName = formName.trim();
-      const cleanLicence = formLicence.trim().toUpperCase() || null;
+      const cleanLicence = formLicence.trim().toUpperCase();
       const cleanLicenceCode = formLicenceCode.trim() || null;
       const cleanPhone = formPhone.trim();
       const cleanAddress = formAddress.trim();
@@ -522,6 +547,19 @@ export const DriversView: React.FC<DriversViewProps> = ({
       const cleanDdc = formDdcNumber.trim().toUpperCase() || null;
       const cleanRetest = formRetestNumber.trim().toUpperCase() || null;
       const cleanMedical = formMedicalNumber.trim().toUpperCase() || null;
+
+      if (cleanName.length < 2) {
+        setFormError("Enter the driver's full name (at least 2 characters).");
+        return;
+      }
+      if (!cleanLicence || cleanLicence.length < 2) {
+        setFormError("Enter the driver's Driving Licence Number (at least 2 characters).");
+        return;
+      }
+      if (cleanPhone && cleanPhone.length < 5) {
+        setFormError('Phone number must be at least 5 characters if provided.');
+        return;
+      }
 
       if (editingDriver) {
         const res = await api.updateDriver(editingDriver.id, {
@@ -624,7 +662,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
             setItems(nextList);
             setTotal(nextList.length);
             try {
-              localStorage.setItem(LEGACY_CACHE_KEY, JSON.stringify(nextList));
+              localStorage.setItem(getScopedStorageKey('cache_drivers'), JSON.stringify(nextList));
             } catch {
               // Ignore quota errors
             }
@@ -748,7 +786,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
 
   const totalPages = Math.max(1, Math.ceil(total / limit));
 
-  if (selectedId !== null) {
+  if (selectedId !== null && canManage) {
     const detailMissingDocs =
       canSeeMissingDocWarnings && detailDriver
         ? detailDriver.missing_documents ?? getDriverMissingDocuments(detailDriver)
@@ -875,7 +913,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
                   <div className="text-xs font-medium text-slate-500">Phone Number</div>
                   <div className="mt-1 flex items-center gap-1.5 text-base font-medium text-blue-950">
                     <Phone className="h-4 w-4 text-cyan-600" aria-hidden="true" />
-                    <span className="font-mono">{detailDriver.phone}</span>
+                    <span className="font-mono">{detailDriver.phone || 'Not recorded'}</span>
                   </div>
                 </div>
 
@@ -1031,7 +1069,9 @@ export const DriversView: React.FC<DriversViewProps> = ({
         <div>
           <h1 className="font-display text-2xl font-bold text-blue-950">Drivers Directory</h1>
           <p className="mt-1 text-base text-slate-600">
-            Driver contact records, licences, certificates (DDC, Retest, Medical), and live availability.
+            {isDriverRole
+              ? 'Driver roster showing full name and live availability.'
+              : 'Driver contact records, licences, certificates (DDC, Retest, Medical), and live availability.'}
           </p>
         </div>
 
@@ -1047,7 +1087,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
         )}
       </div>
 
-      {expiringCount > 0 && (
+      {canManage && expiringCount > 0 && (
         <div
           role="status"
           className="flex flex-col gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 sm:flex-row sm:items-center sm:justify-between"
@@ -1080,8 +1120,8 @@ export const DriversView: React.FC<DriversViewProps> = ({
           <div className="flex items-start gap-3 text-amber-950">
             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />
             <div className="text-sm">
-              <span className="font-semibold">Missing Driver&apos;s Licence Details:</span>{' '}
-              {missingDocsCount} active driver{missingDocsCount === 1 ? ' is' : 's are'} missing Driver&apos;s Licence details (number or uploaded copy). DDC, Retest, and Medical Certificates remain optional.
+              <span className="font-semibold">Missing Driver&apos;s Licence Number:</span>{' '}
+              {missingDocsCount} active driver{missingDocsCount === 1 ? ' is' : 's are'} missing a Driving Licence Number. Phone, licence copy, DDC, Retest, and Medical Certificates remain optional.
             </div>
           </div>
           <button
@@ -1134,7 +1174,11 @@ export const DriversView: React.FC<DriversViewProps> = ({
               type="search"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search name, licence, DDC, retest, medical, or phone..."
+              placeholder={
+                isDriverRole
+                  ? 'Search driver full name...'
+                  : 'Search name, licence, DDC, retest, medical, or phone...'
+              }
               className="cyan-glow-input block w-full min-h-[48px] rounded-xl border border-blue-200 pl-11 pr-4 text-base text-blue-950 placeholder:text-slate-400"
             />
           </div>
@@ -1162,18 +1206,20 @@ export const DriversView: React.FC<DriversViewProps> = ({
             <option value="Out on Errand">Out on Errand</option>
           </select>
 
-          <label className="inline-flex min-h-[44px] items-center gap-2 text-sm text-blue-950 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={expiringOnly}
-              onChange={(e) => {
-                setExpiringOnly(e.target.checked);
-                setPage(1);
-              }}
-              className="h-5 w-5 rounded border-blue-300 text-cyan-600 accent-cyan-600"
-            />
-            <span>Expiring / expired licence only</span>
-          </label>
+          {canManage && (
+            <label className="inline-flex min-h-[44px] items-center gap-2 text-sm text-blue-950 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={expiringOnly}
+                onChange={(e) => {
+                  setExpiringOnly(e.target.checked);
+                  setPage(1);
+                }}
+                className="h-5 w-5 rounded border-blue-300 text-cyan-600 accent-cyan-600"
+              />
+              <span>Expiring / expired licence only</span>
+            </label>
+          )}
 
           {canManage && (
             <label className="inline-flex min-h-[44px] items-center gap-2 text-sm text-blue-950 cursor-pointer">
@@ -1217,10 +1263,10 @@ export const DriversView: React.FC<DriversViewProps> = ({
                 <thead>
                   <tr className="border-b border-blue-100 bg-blue-50/60 text-xs font-semibold text-blue-900">
                     <th className="py-3 px-4">Full Name</th>
-                    <th className="py-3 px-4">Licence No.</th>
-                    <th className="py-3 px-4">DDC / Retest / Medical</th>
-                    <th className="py-3 px-4">Phone</th>
-                    <th className="py-3 px-4">Licence Expiry</th>
+                    {canManage && <th className="py-3 px-4">Licence No.</th>}
+                    {canManage && <th className="py-3 px-4">DDC / Retest / Medical</th>}
+                    {canManage && <th className="py-3 px-4">Phone</th>}
+                    {canManage && <th className="py-3 px-4">Licence Expiry</th>}
                     <th className="py-3 px-4">Status</th>
                     {canManage && <th className="py-3 px-4 text-right">Actions</th>}
                   </tr>
@@ -1233,8 +1279,8 @@ export const DriversView: React.FC<DriversViewProps> = ({
                     return (
                       <tr
                         key={d.id}
-                        onClick={() => d.id > 0 && loadDriverDetail(d.id)}
-                        className={`${d.id > 0 ? 'cursor-pointer hover:bg-cyan-50/45' : ''} transition-colors`}
+                        onClick={() => canManage && d.id > 0 && loadDriverDetail(d.id)}
+                        className={`${canManage && d.id > 0 ? 'cursor-pointer hover:bg-cyan-50/45' : ''} transition-colors`}
                       >
                         <td className="py-3.5 px-4">
                           <div className="flex flex-wrap items-center gap-2 font-semibold text-blue-950">
@@ -1268,29 +1314,37 @@ export const DriversView: React.FC<DriversViewProps> = ({
                             </div>
                           )}
                         </td>
-                        <td className="py-3.5 px-4 font-mono text-slate-700">
-                          <div>
-                            {d.licence_number ?? <span className="text-slate-400 font-sans">Not recorded</span>}
-                          </div>
-                          {d.licence_code && (
-                            <div className="text-xs font-sans font-medium text-cyan-700">
-                              {d.licence_code}
+                        {canManage && (
+                          <td className="py-3.5 px-4 font-mono text-slate-700">
+                            <div>
+                              {d.licence_number ?? <span className="text-slate-400 font-sans">Not recorded</span>}
                             </div>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4 text-xs font-mono text-slate-600 space-y-0.5">
-                          <div>DDC: {d.ddc_number ?? '—'}</div>
-                          <div>Retest: {d.retest_cert_number ?? '—'}</div>
-                          <div>Medical: {d.medical_cert_number ?? '—'}</div>
-                        </td>
-                        <td className="py-3.5 px-4 font-mono text-slate-700">{d.phone}</td>
-                        <td className="py-3.5 px-4">
-                          <LicenceExpiryIndicator
-                            status={d.licence_status}
-                            expiry={d.licence_expiry}
-                            days={d.days_to_expiry}
-                          />
-                        </td>
+                            {d.licence_code && (
+                              <div className="text-xs font-sans font-medium text-cyan-700">
+                                {d.licence_code}
+                              </div>
+                            )}
+                          </td>
+                        )}
+                        {canManage && (
+                          <td className="py-3.5 px-4 text-xs font-mono text-slate-600 space-y-0.5">
+                            <div>DDC: {d.ddc_number ?? '—'}</div>
+                            <div>Retest: {d.retest_cert_number ?? '—'}</div>
+                            <div>Medical: {d.medical_cert_number ?? '—'}</div>
+                          </td>
+                        )}
+                        {canManage && (
+                          <td className="py-3.5 px-4 font-mono text-slate-700">{d.phone || '—'}</td>
+                        )}
+                        {canManage && (
+                          <td className="py-3.5 px-4">
+                            <LicenceExpiryIndicator
+                              status={d.licence_status}
+                              expiry={d.licence_expiry}
+                              days={d.days_to_expiry}
+                            />
+                          </td>
+                        )}
                         <td className="py-3.5 px-4">
                           <DriverStatusText status={d.derived_status} />
                         </td>
@@ -1349,8 +1403,8 @@ export const DriversView: React.FC<DriversViewProps> = ({
                 return (
                   <div
                     key={d.id}
-                    onClick={() => d.id > 0 && loadDriverDetail(d.id)}
-                    className={`p-4 space-y-2 ${d.id > 0 ? 'cursor-pointer hover:bg-cyan-50/40 active:bg-cyan-50/70' : ''} transition-colors`}
+                    onClick={() => canManage && d.id > 0 && loadDriverDetail(d.id)}
+                    className={`p-4 space-y-2 ${canManage && d.id > 0 ? 'cursor-pointer hover:bg-cyan-50/40 active:bg-cyan-50/70' : ''} transition-colors`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
@@ -1378,11 +1432,14 @@ export const DriversView: React.FC<DriversViewProps> = ({
                             </button>
                           )}
                         </div>
-                        <div className="text-xs font-mono text-slate-500">
-                          {d.licence_number ?? 'No licence'}
-                          {d.licence_code ? ` · ${d.licence_code}` : ''} · {d.phone}
-                        </div>
-                        {(d.ddc_number || d.retest_cert_number || d.medical_cert_number) && (
+                        {canManage && (
+                          <div className="text-xs font-mono text-slate-500">
+                            {d.licence_number ?? 'No licence'}
+                            {d.licence_code ? ` · ${d.licence_code}` : ''}
+                            {d.phone ? ` · ${d.phone}` : ''}
+                          </div>
+                        )}
+                        {canManage && (d.ddc_number || d.retest_cert_number || d.medical_cert_number) && (
                           <div className="text-[11px] font-mono text-slate-500 mt-0.5">
                             {d.ddc_number ? `DDC: ${d.ddc_number} ` : ''}
                             {d.retest_cert_number ? `· Retest: ${d.retest_cert_number} ` : ''}
@@ -1400,54 +1457,56 @@ export const DriversView: React.FC<DriversViewProps> = ({
                       </div>
                     )}
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <LicenceExpiryIndicator
-                        status={d.licence_status}
-                        expiry={d.licence_expiry}
-                        days={d.days_to_expiry}
-                      />
-                      <div className="flex flex-wrap items-center gap-2">
-                        {canManage && d.id > 0 && !d.linked_user_id && onCreateDriverLogin && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onCreateDriverLogin({ id: d.id, full_name: d.full_name });
-                            }}
-                            className="cyan-glow-outline inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-cyan-300 bg-cyan-50/70 px-3 text-xs font-semibold text-blue-950"
-                          >
-                            <UserPlus className="h-3.5 w-3.5 text-cyan-700" aria-hidden="true" />
-                            <span>Create Login Credential</span>
-                          </button>
-                        )}
-                        {canManage && d.id > 0 && (
-                          <>
+                    {canManage && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <LicenceExpiryIndicator
+                          status={d.licence_status}
+                          expiry={d.licence_expiry}
+                          days={d.days_to_expiry}
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          {d.id > 0 && !d.linked_user_id && onCreateDriverLogin && (
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                void openEditModal(d);
+                                onCreateDriverLogin({ id: d.id, full_name: d.full_name });
                               }}
-                              className="cyan-glow-outline min-h-[44px] rounded-lg border border-blue-200 bg-white px-3.5 text-sm font-semibold text-blue-900"
+                              className="cyan-glow-outline inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-cyan-300 bg-cyan-50/70 px-3 text-xs font-semibold text-blue-950"
                             >
-                              Manage
+                              <UserPlus className="h-3.5 w-3.5 text-cyan-700" aria-hidden="true" />
+                              <span>Create Login Credential</span>
                             </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setConfirmDeleteDriver(d);
-                              }}
-                              aria-label={`Delete driver ${d.full_name}`}
-                              className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 text-sm font-semibold text-red-700 hover:bg-red-100"
-                            >
-                              <Trash2 className="h-4 w-4" aria-hidden="true" />
-                              <span>Delete</span>
-                            </button>
-                          </>
-                        )}
+                          )}
+                          {d.id > 0 && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void openEditModal(d);
+                                }}
+                                className="cyan-glow-outline min-h-[44px] rounded-lg border border-blue-200 bg-white px-3.5 text-sm font-semibold text-blue-900"
+                              >
+                                Manage
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmDeleteDriver(d);
+                                }}
+                                aria-label={`Delete driver ${d.full_name}`}
+                                className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 text-sm font-semibold text-red-700 hover:bg-red-100"
+                              >
+                                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                                <span>Delete</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
                 );
               })}
@@ -1496,7 +1555,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
                   {editingDriver ? `Edit ${editingDriver.full_name}` : 'Add New Driver'}
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Only Full Name and Phone are required. All licences and certificates are optional and can be uploaded later.
+                  Full Name and Driving Licence Number are required. Phone, licence copy, and certificates are optional.
                 </p>
               </div>
               <button
@@ -1546,15 +1605,14 @@ export const DriversView: React.FC<DriversViewProps> = ({
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label htmlFor="d-phone" className="block text-sm font-semibold text-blue-950">
-                    Phone Number *
+                    Phone Number (optional)
                   </label>
                   <input
                     id="d-phone"
                     type="tel"
-                    required
                     value={formPhone}
                     onChange={(e) => setFormPhone(e.target.value)}
-                    placeholder="e.g. +263 77 123 4567"
+                    placeholder="e.g. +263 77 123 4567 (optional)"
                     className="cyan-glow-input mt-1.5 block w-full min-h-[48px] rounded-xl border border-blue-200 px-3.5 text-base text-blue-950"
                   />
                 </div>
@@ -1576,27 +1634,28 @@ export const DriversView: React.FC<DriversViewProps> = ({
 
               <div className="border-t border-blue-100 pt-4 space-y-3">
                 <div className="text-xs font-semibold uppercase tracking-wide text-blue-800">
-                  Driver&apos;s Licence (Optional)
+                  Driver&apos;s Licence
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>
                     <label htmlFor="d-licence" className="block text-sm font-semibold text-blue-950">
-                      Driving Licence Number
+                      Driving Licence Number *
                     </label>
                     <input
                       id="d-licence"
                       type="text"
+                      required
                       value={formLicence}
                       onChange={(e) => setFormLicence(e.target.value)}
-                      placeholder="e.g. 940281ZW (optional)"
+                      placeholder="e.g. 940281ZW"
                       className="cyan-glow-input mt-1.5 block w-full min-h-[48px] rounded-xl border border-blue-200 px-3.5 font-mono uppercase text-base text-blue-950"
                     />
                   </div>
 
                   <div>
                     <label htmlFor="d-expiry" className="block text-sm font-semibold text-blue-950">
-                      Licence Expiry Date
+                      Licence Expiry Date (optional)
                     </label>
                     <input
                       id="d-expiry"
@@ -1628,7 +1687,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
                 </div>
 
                 <DocumentUploadField
-                  label="Driving Licence Copy (PDF / Photo)"
+                  label="Driving Licence Copy (PDF / Photo, optional)"
                   value={formLicenceDoc}
                   onChange={(val) => {
                     setFormLicenceDoc(val);

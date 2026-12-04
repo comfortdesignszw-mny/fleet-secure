@@ -176,7 +176,7 @@ test('Dashboard odometer/fuel photos persist on trips & subhires and purge autom
     new Request('http://localhost/api/drivers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ full_name: 'Farai Mupfumi', phone: '+263771234567' }),
+      body: JSON.stringify({ full_name: 'Farai Mupfumi', licence_number: 'ZW-161001', phone: '+263771234567' }),
     }),
     env
   );

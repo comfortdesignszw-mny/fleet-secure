@@ -105,6 +105,7 @@ export async function verifyPin(pin: string, storedHash: string): Promise<boolea
 
 export interface SessionPayload {
   uid: number;
+  tid?: number;
   username: string;
   role: Role;
   iat: number;
@@ -122,12 +123,13 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
 }
 
 export async function signSession(
-  user: { id: number; username: string; role: Role },
+  user: { id: number; tenant_id?: number; username: string; role: Role },
   secret: string
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const payload: SessionPayload = {
     uid: user.id,
+    tid: user.tenant_id ?? 1,
     username: user.username,
     role: user.role,
     iat: now,

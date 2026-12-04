@@ -17,6 +17,7 @@ export interface SecurityIncidentInput {
   ip?: string;
   userAgent?: string;
   actor?: UserPublic | null;
+  tenantId?: number;
   path?: string;
   method?: string;
   details?: Record<string, unknown>;
@@ -133,13 +134,15 @@ export function inspectPayloadForThreats(
 }
 
 export async function findInitialAdminRecipients(
-  db: D1DatabaseLike
+  db: D1DatabaseLike,
+  tenantId = 1
 ): Promise<Array<{ id: number; username: string; full_name: string; role: string }>> {
   const { results } = await db
     .prepare(
       `SELECT id, username, full_name, role
        FROM users
-       WHERE active = 1
+       WHERE tenant_id = ?
+         AND active = 1
          AND (
            LOWER(username) = 'munyaradzimc'
            OR LOWER(full_name) LIKE '%munyaradzi muchineripi%'
@@ -150,6 +153,7 @@ export async function findInitialAdminRecipients(
          CASE WHEN LOWER(full_name) LIKE '%munyaradzi muchineripi%' THEN 0 ELSE 1 END,
          id ASC`
     )
+    .bind(tenantId)
     .all<{ id: number; username: string; full_name: string; role: string }>();
 
   const primary = results.filter(
@@ -166,7 +170,9 @@ export async function reportSecurityIncident(
   options?: { env?: AppEnv; waitUntil?: (p: Promise<unknown>) => void }
 ): Promise<void> {
   try {
+    const tenantId = incident.tenantId ?? incident.actor?.tenant_id ?? 1;
     await recordAudit(db, {
+      tenantId,
       userId: incident.actor?.id ?? null,
       username: incident.actor?.username ?? 'anonymous',
       userRole: incident.actor?.role ?? 'UNKNOWN',
@@ -188,10 +194,10 @@ export async function reportSecurityIncident(
     const recent = await db
       .prepare(
         `SELECT created_at FROM notifications
-         WHERE event_type = 'SECURITY_ALERT' AND title = ?
+         WHERE tenant_id = ? AND event_type = 'SECURITY_ALERT' AND title = ?
          ORDER BY id DESC LIMIT 1`
       )
-      .bind(incident.title)
+      .bind(tenantId, incident.title)
       .first<{ created_at: string }>();
 
     if (recent?.created_at) {
@@ -204,14 +210,14 @@ export async function reportSecurityIncident(
       }
     }
 
-    const recipients = await findInitialAdminRecipients(db);
+    const recipients = await findInitialAdminRecipients(db, tenantId);
     for (const r of recipients) {
       await db
         .prepare(
-          `INSERT INTO notifications (recipient_user_id, event_type, priority, title, body, trip_id)
-           VALUES (?, 'SECURITY_ALERT', 'HIGH', ?, ?, NULL)`
+          `INSERT INTO notifications (tenant_id, recipient_user_id, event_type, priority, title, body, trip_id)
+           VALUES (?, ?, 'SECURITY_ALERT', 'HIGH', ?, ?, NULL)`
         )
-        .bind(r.id, incident.title, incident.body)
+        .bind(tenantId, r.id, incident.title, incident.body)
         .run();
     }
 
@@ -224,12 +230,13 @@ export async function reportSecurityIncident(
           const { results: channels } = await db
             .prepare(
               `SELECT channel, destination FROM notification_recipients
-               WHERE user_id IN (${placeholders})
+               WHERE tenant_id = ?
+                 AND user_id IN (${placeholders})
                  AND active = 1
                  AND channel IN ('EMAIL', 'WHATSAPP')
                  AND TRIM(destination) != ''`
             )
-            .bind(...ids)
+            .bind(tenantId, ...ids)
             .all<{ channel: 'EMAIL' | 'WHATSAPP'; destination: string }>();
 
           await Promise.allSettled(

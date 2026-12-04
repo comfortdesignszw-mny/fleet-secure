@@ -226,6 +226,7 @@ test('Errand opening checklist is optional while Hire opening checklist remains 
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
       body: JSON.stringify({
         full_name: 'Chipo Banda',
+        licence_number: 'ZW-880100',
         phone: '+263771880100',
       }),
     }),
@@ -282,7 +283,7 @@ test('Errand opening checklist is optional while Hire opening checklist remains 
   assert.equal(detail.out.opening_checklist_by, '');
 });
 
-test('Drivers support optional docs, DDC/Retest/Medical certs, partial uniqueness, and Admin/Supervisor-only missing warnings', async () => {
+test('Drivers enforce mandatory licence_number, support optional phone/docs/certs, and enforce DRIVER role privacy redaction', async () => {
   const { db, env } = createTestEnv();
   const app = createApp();
   const adminCookie = await loginAndChangePin(app, env, 'admin', '1234', '9999');
@@ -306,27 +307,42 @@ test('Drivers support optional docs, DDC/Retest/Medical certs, partial uniquenes
   const supCookie = await loginAndChangePin(app, env, 'sup_doc', '2222', '2288');
   const drvCookie = await loginAndChangePin(app, env, 'drv_doc', '3333', '3388');
 
-  // 1. Create two drivers without licence_number or certificates
+  // 1. Missing licence_number is rejected with 400
+  const missingLicRes = await app.fetch(
+    new Request('http://localhost/api/drivers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        full_name: 'No Licence Driver',
+        phone: '+263771400000',
+      }),
+    }),
+    env
+  );
+  assert.equal(missingLicRes.status, 400);
+
+  // Create driver with mandatory licence_number while phone & licence_document are optional
   const createD1 = await app.fetch(
     new Request('http://localhost/api/drivers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
       body: JSON.stringify({
         full_name: 'Tinashe Ncube',
-        phone: '+263771400001',
+        licence_number: 'ZW-DOC-001',
       }),
     }),
     env
   );
   assert.equal(createD1.status, 201);
   const d1 = ((await createD1.json()) as { driver: Driver }).driver;
-  assert.equal(d1.licence_number, null);
-  assert.ok(d1.missing_documents && d1.missing_documents.length === 1);
+  assert.equal(d1.licence_number, 'ZW-DOC-001');
+  assert.equal(d1.phone, '');
+  assert.deepEqual(d1.missing_documents, []);
 
-  const warningText = formatDriverMissingDocsWarning(d1.full_name, d1.missing_documents!);
-  assert.ok(
-    warningText.startsWith("Driver Tinashe Ncube's details are missing Driver's Licence information:")
-  );
+  // Verify helper warning format when licence_number is missing on legacy rows
+  assert.deepEqual(getDriverMissingDocuments({ licence_number: null }), ["Driver's Licence Number"]);
+  const warningText = formatDriverMissingDocsWarning('Legacy Driver', ["Driver's Licence Number"]);
+  assert.ok(warningText.includes("Driver's Licence Number"));
 
   const createD2 = await app.fetch(
     new Request('http://localhost/api/drivers', {
@@ -359,13 +375,13 @@ test('Drivers support optional docs, DDC/Retest/Medical certs, partial uniquenes
   );
   assert.equal(dupLic.status, 409);
 
-  // 2. Role-gating on missing_documents & missingDocsCount
+  // 2. Role-gating on personal details: ADMIN & SUPERVISOR see full details, DRIVER sees only name & status
   const adminListRes = await app.fetch(
     new Request('http://localhost/api/drivers', { headers: { Cookie: adminCookie } }),
     env
   );
   const adminList = (await adminListRes.json()) as { items: Driver[]; missingDocsCount?: number };
-  assert.equal(adminList.missingDocsCount, 2);
+  assert.equal(adminList.missingDocsCount, 0);
   assert.ok(Array.isArray(adminList.items[0].missing_documents));
 
   const supListRes = await app.fetch(
@@ -373,7 +389,7 @@ test('Drivers support optional docs, DDC/Retest/Medical certs, partial uniquenes
     env
   );
   const supList = (await supListRes.json()) as { items: Driver[]; missingDocsCount?: number };
-  assert.equal(supList.missingDocsCount, 2);
+  assert.equal(supList.missingDocsCount, 0);
   assert.ok(Array.isArray(supList.items[0].missing_documents));
 
   const drvListRes = await app.fetch(
@@ -381,8 +397,12 @@ test('Drivers support optional docs, DDC/Retest/Medical certs, partial uniquenes
     env
   );
   const drvList = (await drvListRes.json()) as { items: Driver[]; missingDocsCount?: number };
-  assert.equal(drvList.missingDocsCount, undefined);
+  assert.equal(drvList.missingDocsCount, 0);
   assert.equal(drvList.items[0].missing_documents, undefined);
+  assert.equal(drvList.items[0].licence_number, null);
+  assert.equal(drvList.items[0].phone, '');
+  assert.ok(drvList.items[0].full_name);
+  assert.ok(drvList.items[0].derived_status);
 
   // 3. Complete all docs on d1 via PATCH and check list vs detail vs audit redaction
   const patchD1 = await app.fetch(
@@ -419,9 +439,8 @@ test('Drivers support optional docs, DDC/Retest/Medical certs, partial uniquenes
   assert.equal(d1FromList.has_retest_document, true);
   assert.equal(d1FromList.has_medical_document, true);
   assert.equal(d1FromList.licence_document, undefined);
-  assert.equal(listAfter.missingDocsCount, 1); // Only d2 remains incomplete
 
-  // Detail returns full documents for viewing/downloading, and omits missing_documents for DRIVER
+  // Detail returns full documents for ADMIN and forbids DRIVER (403)
   const adminDetailRes = await app.fetch(
     new Request(`http://localhost/api/drivers/${d1.id}`, { headers: { Cookie: adminCookie } }),
     env
@@ -434,8 +453,7 @@ test('Drivers support optional docs, DDC/Retest/Medical certs, partial uniquenes
     new Request(`http://localhost/api/drivers/${d1.id}`, { headers: { Cookie: drvCookie } }),
     env
   );
-  const drvDetail = (await drvDetailRes.json()) as { driver: Driver };
-  assert.equal(drvDetail.driver.missing_documents, undefined);
+  assert.equal(drvDetailRes.status, 403);
 
   // PATCH without document fields preserves existing documents
   const patchNoDocs = await app.fetch(
@@ -460,7 +478,7 @@ test('Drivers support optional docs, DDC/Retest/Medical certs, partial uniquenes
   assert.ok(!auditRow.new_json.includes('data:application/pdf;base64'));
   assert.ok(!auditRow.new_json.includes('data:image/jpeg;base64'));
 
-  // 4. Inline new_driver during Trip Out works without licence_number and saves cert fields
+  // 4. Inline new_driver during Trip Out requires licence_number and makes phone & docs optional
   const vRes = await app.fetch(
     new Request('http://localhost/api/vehicles', {
       method: 'POST',
@@ -477,6 +495,28 @@ test('Drivers support optional docs, DDC/Retest/Medical certs, partial uniquenes
   );
   const v = ((await vRes.json()) as { vehicle: Vehicle }).vehicle;
 
+  const missingInlineLic = await app.fetch(
+    new Request('http://localhost/api/trips/out', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        trip_type: 'ERRAND',
+        vehicle_id: v.id,
+        new_driver: {
+          full_name: 'Missing Lic Driver',
+          phone: '+263779000110',
+          save_to_directory: true,
+        },
+        destination: 'Borrowdale',
+        reason: 'Test',
+        mileage_out: 50000,
+        fuel_out: 'Full',
+      }),
+    }),
+    env
+  );
+  assert.equal(missingInlineLic.status, 400);
+
   const tripWithInlineDriver = await app.fetch(
     new Request('http://localhost/api/trips/out', {
       method: 'POST',
@@ -486,7 +526,7 @@ test('Drivers support optional docs, DDC/Retest/Medical certs, partial uniquenes
         vehicle_id: v.id,
         new_driver: {
           full_name: 'Inline Cert Driver',
-          phone: '+263779000111',
+          licence_number: 'ZW-INLINE-9',
           ddc_number: 'DDC-INLINE-9',
           retest_cert_number: 'RET-INLINE-9',
           medical_cert_number: 'MED-INLINE-9',
@@ -513,6 +553,7 @@ test('Extended offline queue supports DRIVER_CREATE, VEHICLE_CREATE, OUT, and IN
       summaryLabel: 'New Driver · Tapiwa Moyo',
       payload: {
         full_name: 'Tapiwa Moyo',
+        licence_number: 'ZW-OFFLINE-555',
         phone: '+263771555111',
         ddc_number: 'DDC-555',
       },
@@ -698,14 +739,14 @@ test('Cloudflare D1 FK block on DROP TABLE drivers still adds doc columns, loads
   assert.equal(listBody.items[0].full_name, 'Enrolled Legacy Driver');
   assert.equal(listBody.items[0].licence_number, 'ZW-OLD-99');
 
-  // 2. Two new drivers WITHOUT licence_number must save cleanly via sentinel fallback (even with NOT NULL UNIQUE)
+  // 2. Two new drivers WITH mandatory licence_number and optional phone/docs save cleanly
   const createA = await app.fetch(
     new Request('http://localhost/api/drivers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
       body: JSON.stringify({
-        full_name: 'No Licence Alpha',
-        phone: '+263772000002',
+        full_name: 'Alpha Cert Driver',
+        licence_number: 'ZW-D1-A',
         ddc_number: 'DDC-A1',
         ddc_document: SAMPLE_PDF_DATA_URL,
       }),
@@ -714,7 +755,8 @@ test('Cloudflare D1 FK block on DROP TABLE drivers still adds doc columns, loads
   );
   assert.equal(createA.status, 201);
   const driverA = ((await createA.json()) as { driver: Driver }).driver;
-  assert.equal(driverA.licence_number, null);
+  assert.equal(driverA.licence_number, 'ZW-D1-A');
+  assert.equal(driverA.phone, '');
   assert.equal(driverA.has_ddc_document, true);
 
   const createB = await app.fetch(
@@ -722,7 +764,8 @@ test('Cloudflare D1 FK block on DROP TABLE drivers still adds doc columns, loads
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
       body: JSON.stringify({
-        full_name: 'No Licence Beta',
+        full_name: 'Beta Cert Driver',
+        licence_number: 'ZW-D1-B',
         phone: '+263772000003',
         medical_document: SAMPLE_JPEG_DATA_URL,
       }),
@@ -731,15 +774,14 @@ test('Cloudflare D1 FK block on DROP TABLE drivers still adds doc columns, loads
   );
   assert.equal(createB.status, 201);
   const driverB = ((await createB.json()) as { driver: Driver }).driver;
-  assert.equal(driverB.licence_number, null);
+  assert.equal(driverB.licence_number, 'ZW-D1-B');
 
-  // 3. PATCH without licence_number preserves null externally and attaches new document cleanly
+  // 3. PATCH attaches additional document cleanly while preserving existing ones
   const patchA = await app.fetch(
     new Request(`http://localhost/api/drivers/${driverA.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
       body: JSON.stringify({
-        licence_number: null,
         retest_cert_number: 'RET-A1',
         retest_document: SAMPLE_JPEG_DATA_URL,
       }),
@@ -748,7 +790,7 @@ test('Cloudflare D1 FK block on DROP TABLE drivers still adds doc columns, loads
   );
   assert.equal(patchA.status, 200);
   const patchedA = ((await patchA.json()) as { driver: Driver }).driver;
-  assert.equal(patchedA.licence_number, null);
+  assert.equal(patchedA.licence_number, 'ZW-D1-A');
   assert.equal(patchedA.ddc_document, SAMPLE_PDF_DATA_URL);
   assert.equal(patchedA.retest_document, SAMPLE_JPEG_DATA_URL);
 
@@ -760,6 +802,7 @@ test('Cloudflare D1 FK block on DROP TABLE drivers still adds doc columns, loads
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
       body: JSON.stringify({
         full_name: 'Oversize Doc Driver',
+        licence_number: 'ZW-D1-OVERSIZE',
         phone: '+263772000004',
         licence_document: oversizedPdf,
       }),

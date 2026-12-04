@@ -109,9 +109,10 @@ export function calculateTripFuelAndMileage(params: {
   };
 }
 
-async function loadSettings(db: D1DatabaseLike): Promise<AppSettings> {
+async function loadSettings(db: D1DatabaseLike, tenantId = 1): Promise<AppSettings> {
   const { results } = await db
-    .prepare('SELECT key, value FROM settings')
+    .prepare('SELECT key, value FROM settings WHERE tenant_id = ?')
+    .bind(tenantId)
     .all<{ key: string; value: string }>();
   const merged: Record<string, string> = { ...DEFAULT_SETTINGS };
   for (const row of results) {
@@ -143,7 +144,8 @@ export function mapTripSummaryRow(
   row: Record<string, unknown>,
   overdueHours: number,
   nowMs: number,
-  todayHarare = toHarareDateStr(new Date(nowMs))
+  todayHarare = toHarareDateStr(new Date(nowMs)),
+  isDriverRole = false
 ): TripSummary {
   const outFlags = parseFlags(row.out_flags);
   const inFlags = parseFlags(row.in_flags);
@@ -211,7 +213,7 @@ export function mapTripSummaryRow(
     vehicle_type: String(row.vehicle_type),
     vehicle_class: row.vehicle_class as VehicleClass,
     driver_name: String(row.driver_name),
-    driver_phone: String(row.driver_phone),
+    driver_phone: isDriverRole ? '' : String(row.driver_phone ?? ''),
     out_at: outAt,
     mileage_out: Number(row.mileage_out),
     fuel_out: row.fuel_out as FuelLevel,
@@ -249,7 +251,7 @@ export function mapTripSummaryRow(
 
 const EFFECTIVE_CHECKLIST_EXPR = `COALESCE(t.checklist_id, (
   SELECT c2.id FROM checklists c2
-  WHERE c2.trip_id = t.id AND c2.deleted_at IS NULL
+  WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL
   ORDER BY c2.id DESC
   LIMIT 1
 ))`;
@@ -270,16 +272,17 @@ export const TRIP_SUMMARY_SELECT = `
     CASE WHEN tin.dashboard_photo_in IS NOT NULL AND tin.dashboard_photo_in != '' THEN 1 ELSE 0 END AS has_dashboard_photo_in,
     COALESCE((
       SELECT COUNT(*) FROM corrections c
-      WHERE (c.target_table = 'trips' AND c.target_id = t.id)
-         OR (c.target_table = 'trip_out' AND c.target_id = t.id)
-         OR (c.target_table = 'trip_in' AND c.target_id = t.id)
+      WHERE c.tenant_id = t.tenant_id
+        AND ((c.target_table = 'trips' AND c.target_id = t.id)
+          OR (c.target_table = 'trip_out' AND c.target_id = t.id)
+          OR (c.target_table = 'trip_in' AND c.target_id = t.id))
     ), 0) AS correction_count
   FROM trips t
-  JOIN vehicles v ON v.id = t.vehicle_id
-  JOIN drivers d ON d.id = t.driver_id
+  JOIN vehicles v ON v.id = t.vehicle_id AND v.tenant_id = t.tenant_id
+  JOIN drivers d ON d.id = t.driver_id AND d.tenant_id = t.tenant_id
   JOIN trip_out tout ON tout.trip_id = t.id
   LEFT JOIN trip_in tin ON tin.trip_id = t.id
-  LEFT JOIN checklists chk ON chk.id = ${EFFECTIVE_CHECKLIST_EXPR} AND chk.deleted_at IS NULL
+  LEFT JOIN checklists chk ON chk.id = ${EFFECTIVE_CHECKLIST_EXPR} AND chk.tenant_id = t.tenant_id AND chk.deleted_at IS NULL
 `;
 
 export function registerTripRoutes(
@@ -290,6 +293,9 @@ export function registerTripRoutes(
 
   // ---------------- LIST TRIPS ----------------
   app.get('/trips', requireAuth, async (c) => {
+    const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
+    const isDriverRole = actor.role === 'DRIVER';
     const status = (c.req.query('status') || '').trim();
     const tripType = (c.req.query('trip_type') || '').trim();
     const vehicleId = Number(c.req.query('vehicle_id') || 0);
@@ -302,8 +308,8 @@ export function registerTripRoutes(
     const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') || 25)));
     const offset = (page - 1) * limit;
 
-    const clauses: string[] = [];
-    const params: unknown[] = [];
+    const clauses: string[] = ['t.tenant_id = ?'];
+    const params: unknown[] = [tenantId];
 
     if (status === 'OPEN' || status === 'CLOSED') {
       clauses.push('t.status = ?');
@@ -337,10 +343,11 @@ export function registerTripRoutes(
       params.push(like, like, like, like, like);
     }
 
-    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const settings = await loadSettings(c.env.DB);
+    const whereSql = `WHERE ${clauses.join(' AND ')}`;
+    const settings = await loadSettings(c.env.DB, tenantId);
     const overdueHours = Number(settings.overdue_hire_hours || 24);
     const nowMs = Date.now();
+    const todayHarare = toHarareDateStr(new Date(nowMs));
 
     const { results } = await c.env.DB.prepare(
       `${TRIP_SUMMARY_SELECT}
@@ -350,7 +357,9 @@ export function registerTripRoutes(
       .bind(...params)
       .all<Record<string, unknown>>();
 
-    const mapped = results.map((r) => mapTripSummaryRow(r, overdueHours, nowMs));
+    const mapped = results.map((r) =>
+      mapTripSummaryRow(r, overdueHours, nowMs, todayHarare, isDriverRole)
+    );
     const filtered = flaggedOnly ? mapped.filter((t) => t.flags.length > 0) : mapped;
     const paginated = filtered.slice(offset, offset + limit);
 
@@ -364,16 +373,19 @@ export function registerTripRoutes(
 
   // ---------------- TRIP DETAIL ----------------
   app.get('/trips/:id', requireAuth, requirePinChanged(), async (c) => {
+    const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
+    const isDriverRole = actor.role === 'DRIVER';
     const id = Number(c.req.param('id'));
     if (!Number.isInteger(id) || id <= 0) {
       return c.json({ error: 'Invalid trip ID.' }, 400);
     }
 
-    const settings = await loadSettings(c.env.DB);
+    const settings = await loadSettings(c.env.DB, tenantId);
     const overdueHours = Number(settings.overdue_hire_hours || 24);
 
-    const summaryRow = await c.env.DB.prepare(`${TRIP_SUMMARY_SELECT} WHERE t.id = ?`)
-      .bind(id)
+    const summaryRow = await c.env.DB.prepare(`${TRIP_SUMMARY_SELECT} WHERE t.id = ? AND t.tenant_id = ?`)
+      .bind(id, tenantId)
       .first<Record<string, unknown>>();
     if (!summaryRow) {
       return c.json({ error: 'Trip record not found.' }, 404);
@@ -401,10 +413,10 @@ export function registerTripRoutes(
       `SELECT c.*, u.full_name AS corrected_by_name
        FROM corrections c
        JOIN users u ON u.id = c.corrected_by
-       WHERE (c.target_table IN ('trips', 'trip_out', 'trip_in') AND c.target_id = ?)
+       WHERE c.tenant_id = ? AND (c.target_table IN ('trips', 'trip_out', 'trip_in') AND c.target_id = ?)
        ORDER BY c.id DESC`
     )
-      .bind(id)
+      .bind(tenantId, id)
       .all<Record<string, unknown>>();
 
     const corrections: TripCorrection[] = correctionRows.map((cr) => {
@@ -426,23 +438,29 @@ export function registerTripRoutes(
       };
     });
 
-    const actor = c.get('user')!;
-    const tripSummary = mapTripSummaryRow(summaryRow, overdueHours, Date.now());
+    const nowMs = Date.now();
+    const tripSummary = mapTripSummaryRow(
+      summaryRow,
+      overdueHours,
+      nowMs,
+      toHarareDateStr(new Date(nowMs)),
+      isDriverRole
+    );
     const checklistAccessSql =
       actor.role === 'DRIVER'
         ? actor.driver_id !== null
-          ? 'AND (c.created_by = ? OR c.trip_id IN (SELECT id FROM trips WHERE driver_id = ?))'
+          ? 'AND (c.created_by = ? OR c.trip_id IN (SELECT id FROM trips WHERE driver_id = ? AND tenant_id = ?))'
           : 'AND c.created_by = ?'
         : '';
     const checklistAccessArgs: unknown[] =
       actor.role === 'DRIVER'
         ? actor.driver_id !== null
-          ? [id, tripSummary.checklist_id ?? -1, actor.id, actor.driver_id]
-          : [id, tripSummary.checklist_id ?? -1, actor.id]
-        : [id, tripSummary.checklist_id ?? -1];
+          ? [tenantId, id, tripSummary.checklist_id ?? -1, actor.id, actor.driver_id, tenantId]
+          : [tenantId, id, tripSummary.checklist_id ?? -1, actor.id]
+        : [tenantId, id, tripSummary.checklist_id ?? -1];
     const { results: linkedChecklistRows } = await c.env.DB.prepare(
       `${CHECKLIST_LIST_SELECT}
-       WHERE (c.trip_id = ? OR c.id = ?) AND c.deleted_at IS NULL ${checklistAccessSql}
+       WHERE c.tenant_id = ? AND (c.trip_id = ? OR c.id = ?) AND c.deleted_at IS NULL ${checklistAccessSql}
        ORDER BY c.id DESC`
     )
       .bind(...checklistAccessArgs)
@@ -494,6 +512,7 @@ export function registerTripRoutes(
   // ---------------- RECORD TRIP OUT (IMMUTABLE) ----------------
   app.post('/trips/out', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     let body: {
       trip_type?: TripType;
       vehicle_id?: number;
@@ -644,9 +663,9 @@ export function registerTripRoutes(
       }
 
       const existingVehicle = await c.env.DB.prepare(
-        'SELECT id, active FROM vehicles WHERE reg_number = ?'
+        'SELECT id, active FROM vehicles WHERE UPPER(reg_number) = ? AND tenant_id = ?'
       )
-        .bind(regNumber)
+        .bind(regNumber, tenantId)
         .first<{ id: number; active: number }>();
       if (existingVehicle) {
         return c.json(
@@ -673,8 +692,8 @@ export function registerTripRoutes(
       if (!Number.isInteger(requestedVehicleId) || requestedVehicleId <= 0) {
         return c.json({ error: 'Select a vehicle or add a new vehicle.' }, 400);
       }
-      vehicle = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ?')
-        .bind(requestedVehicleId)
+      vehicle = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ? AND tenant_id = ?')
+        .bind(requestedVehicleId, tenantId)
         .first<Record<string, unknown>>();
       if (!vehicle || Number(vehicle.active) !== 1) {
         return c.json({ error: 'The selected vehicle is inactive or does not exist.' }, 400);
@@ -688,9 +707,9 @@ export function registerTripRoutes(
         );
       }
       const openVehicleTrip = await c.env.DB.prepare(
-        "SELECT id, trip_type FROM trips WHERE vehicle_id = ? AND status = 'OPEN'"
+        "SELECT id, trip_type FROM trips WHERE vehicle_id = ? AND tenant_id = ? AND status = 'OPEN'"
       )
-        .bind(requestedVehicleId)
+        .bind(requestedVehicleId, tenantId)
         .first<{ id: number; trip_type: string }>();
       if (openVehicleTrip) {
         return c.json(
@@ -747,11 +766,11 @@ export function registerTripRoutes(
       if (!fullName || fullName.length < 2) {
         return c.json({ error: 'Enter the new driver’s full name (at least 2 characters).' }, 400);
       }
-      if (licenceNumber && licenceNumber.length < 2) {
-        return c.json({ error: 'Licence number must be at least 2 characters when provided.' }, 400);
+      if (!licenceNumber || licenceNumber.length < 2) {
+        return c.json({ error: 'Enter the new driver’s driving licence number (at least 2 characters).' }, 400);
       }
-      if (!phone || phone.length < 5) {
-        return c.json({ error: 'Enter a contact phone number for the new driver.' }, 400);
+      if (phone && phone.length < 5) {
+        return c.json({ error: 'Contact phone number must be at least 5 characters when provided.' }, 400);
       }
       if (licenceExpiry && !/^\d{4}-\d{2}-\d{2}$/.test(licenceExpiry)) {
         return c.json({ error: 'Licence expiry date must be in YYYY-MM-DD format.' }, 400);
@@ -768,9 +787,9 @@ export function registerTripRoutes(
 
       if (licenceNumber) {
         const existingDriver = await c.env.DB.prepare(
-          `SELECT id, active FROM drivers WHERE UPPER(licence_number) = ? AND licence_number NOT LIKE '${UNRECORDED_LICENCE_PREFIX}%'`
+          `SELECT id, active FROM drivers WHERE tenant_id = ? AND UPPER(licence_number) = ? AND licence_number NOT LIKE '${UNRECORDED_LICENCE_PREFIX}%'`
         )
-          .bind(licenceNumber)
+          .bind(tenantId, licenceNumber)
           .first<{ id: number; active: number }>();
         if (existingDriver) {
           return c.json(
@@ -805,16 +824,16 @@ export function registerTripRoutes(
       if (!Number.isInteger(requestedDriverId) || requestedDriverId <= 0) {
         return c.json({ error: 'Select a driver or add a new driver.' }, 400);
       }
-      driver = await c.env.DB.prepare('SELECT * FROM drivers WHERE id = ?')
-        .bind(requestedDriverId)
+      driver = await c.env.DB.prepare('SELECT * FROM drivers WHERE id = ? AND tenant_id = ?')
+        .bind(requestedDriverId, tenantId)
         .first<Record<string, unknown>>();
       if (!driver || Number(driver.active) !== 1) {
         return c.json({ error: 'The selected driver is inactive or does not exist.' }, 400);
       }
       const openDriverTrip = await c.env.DB.prepare(
-        "SELECT id, trip_type FROM trips WHERE driver_id = ? AND status = 'OPEN'"
+        "SELECT id, trip_type FROM trips WHERE driver_id = ? AND tenant_id = ? AND status = 'OPEN'"
       )
-        .bind(requestedDriverId)
+        .bind(requestedDriverId, tenantId)
         .first<{ id: number; trip_type: string }>();
       if (openDriverTrip) {
         return c.json(
@@ -830,9 +849,9 @@ export function registerTripRoutes(
     if (parsedChecklistId !== null) {
       const chkRow = await c.env.DB.prepare(
         `SELECT id, trip_id, hirer_type, hirer_name, vehicle_id, reg_number, vehicle_type, hire_date, created_at, created_by, deleted_at
-         FROM checklists WHERE id = ?`
+         FROM checklists WHERE id = ? AND tenant_id = ?`
       )
-        .bind(parsedChecklistId)
+        .bind(parsedChecklistId, tenantId)
         .first<{
           id: number;
           trip_id: number | null;
@@ -853,8 +872,8 @@ export function registerTripRoutes(
         return c.json({ error: 'You can only link checklists that you created.' }, 403);
       }
       if (chkRow.trip_id !== null && Number(chkRow.trip_id) > 0) {
-        const existingTrip = await c.env.DB.prepare('SELECT id FROM trips WHERE id = ?')
-          .bind(chkRow.trip_id)
+        const existingTrip = await c.env.DB.prepare('SELECT id FROM trips WHERE id = ? AND tenant_id = ?')
+          .bind(chkRow.trip_id, tenantId)
           .first<{ id: number }>();
         if (existingTrip) {
           return c.json(
@@ -902,10 +921,11 @@ export function registerTripRoutes(
     let vehicleId = requestedVehicleId;
     if (newVehicleSpec) {
       const vInsert = await c.env.DB.prepare(
-        `INSERT INTO vehicles (reg_number, vehicle_type, vehicle_class, make_model, condition, last_known_mileage, active)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO vehicles (tenant_id, reg_number, vehicle_type, vehicle_class, make_model, condition, last_known_mileage, active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
         .bind(
+          tenantId,
           newVehicleSpec.regNumber,
           newVehicleSpec.vehicleType,
           newVehicleSpec.vehicleClass,
@@ -916,12 +936,13 @@ export function registerTripRoutes(
         )
         .run();
       vehicleId = Number(vInsert.meta.last_row_id);
-      vehicle = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ?')
-        .bind(vehicleId)
+      vehicle = await c.env.DB.prepare('SELECT * FROM vehicles WHERE id = ? AND tenant_id = ?')
+        .bind(vehicleId, tenantId)
         .first<Record<string, unknown>>();
 
       const vAction = newVehicleSpec.saveToDirectory ? 'VEHICLE_CREATED' : 'VEHICLE_ONE_TIME_TRIP';
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -953,7 +974,7 @@ export function registerTripRoutes(
             newVehicleSpec.saveToDirectory ? 'saved to directory' : 'one-time trip only'
           }).`,
         },
-        { env: c.env }
+        { env: c.env, tenantId }
       );
     }
 
@@ -962,15 +983,16 @@ export function registerTripRoutes(
       const insertInlineDriver = async (licVal: string | null) =>
         c.env.DB.prepare(
           `INSERT INTO drivers (
-             full_name, licence_number, licence_code, phone, address, licence_expiry,
+             tenant_id, full_name, licence_number, licence_code, phone, address, licence_expiry,
              licence_document, ddc_number, ddc_document,
              retest_cert_number, retest_document,
              medical_cert_number, medical_document,
              active, created_by
            )
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
           .bind(
+            tenantId,
             newDriverSpec.fullName,
             licVal,
             newDriverSpec.licenceCode,
@@ -1000,12 +1022,13 @@ export function registerTripRoutes(
         }
       }
       driverId = Number(dInsert.meta.last_row_id);
-      driver = await c.env.DB.prepare('SELECT * FROM drivers WHERE id = ?')
-        .bind(driverId)
+      driver = await c.env.DB.prepare('SELECT * FROM drivers WHERE id = ? AND tenant_id = ?')
+        .bind(driverId, tenantId)
         .first<Record<string, unknown>>();
 
       const dAction = newDriverSpec.saveToDirectory ? 'DRIVER_CREATED' : 'DRIVER_ONE_TIME_TRIP';
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -1042,7 +1065,7 @@ export function registerTripRoutes(
             newDriverSpec.saveToDirectory ? 'saved to directory' : 'one-time trip only'
           }).`,
         },
-        { env: c.env }
+        { env: c.env, tenantId }
       );
     }
 
@@ -1093,10 +1116,11 @@ export function registerTripRoutes(
     }
 
     const tripRes = await c.env.DB.prepare(
-      `INSERT INTO trips (trip_type, vehicle_id, driver_id, status, client_name, destination, reason, days_hired, expected_return_date, checklist_id)
-       VALUES (?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO trips (tenant_id, trip_type, vehicle_id, driver_id, status, client_name, destination, reason, days_hired, expected_return_date, checklist_id)
+       VALUES (?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?)`
     )
       .bind(
+        tenantId,
         tripType,
         vehicleId,
         driverId,
@@ -1113,9 +1137,9 @@ export function registerTripRoutes(
 
     if (linkedChecklistId !== null) {
       await c.env.DB.prepare(
-        `UPDATE checklists SET trip_id = ?, updated_at = ? WHERE id = ?`
+        `UPDATE checklists SET trip_id = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`
       )
-        .bind(tripId, nowIso, linkedChecklistId)
+        .bind(tripId, nowIso, linkedChecklistId, tenantId)
         .run();
     }
 
@@ -1139,17 +1163,21 @@ export function registerTripRoutes(
       )
       .run();
 
-    const settings = await loadSettings(c.env.DB);
-    const createdRow = await c.env.DB.prepare(`${TRIP_SUMMARY_SELECT} WHERE t.id = ?`)
-      .bind(tripId)
+    const settings = await loadSettings(c.env.DB, tenantId);
+    const createdRow = await c.env.DB.prepare(`${TRIP_SUMMARY_SELECT} WHERE t.id = ? AND t.tenant_id = ?`)
+      .bind(tripId, tenantId)
       .first<Record<string, unknown>>();
+    const nowOutMs = Date.now();
     const summary = mapTripSummaryRow(
       createdRow!,
       Number(settings.overdue_hire_hours || 24),
-      Date.now()
+      nowOutMs,
+      toHarareDateStr(new Date(nowOutMs)),
+      actor.role === 'DRIVER'
     );
 
     await recordAudit(c.env.DB, {
+      tenantId,
       userId: actor.id,
       username: actor.username,
       userRole: actor.role,
@@ -1198,7 +1226,7 @@ export function registerTripRoutes(
         }`,
         tripId,
       },
-      { env: c.env }
+      { env: c.env, tenantId }
     );
 
     if (
@@ -1206,7 +1234,7 @@ export function registerTripRoutes(
       expectedReturnDate &&
       expectedReturnDate <= toHarareDateStr(new Date())
     ) {
-      await checkAndNotifyOverdueHires(c.env.DB, { env: c.env });
+      await checkAndNotifyOverdueHires(c.env.DB, { env: c.env, tenantId });
     }
 
     return c.json({ trip: summary, flags: outFlags }, 201);
@@ -1215,6 +1243,7 @@ export function registerTripRoutes(
   // ---------------- RECORD TRIP IN / RETURN (IMMUTABLE) ----------------
   app.post('/trips/:id/in', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     const tripId = Number(c.req.param('id'));
     if (!Number.isInteger(tripId) || tripId <= 0) {
       return c.json({ error: 'Invalid trip ID.' }, 400);
@@ -1249,12 +1278,12 @@ export function registerTripRoutes(
       `SELECT t.*, v.vehicle_class, v.reg_number, v.make_model, d.full_name AS driver_name,
               tout.mileage_out, tout.fuel_out, tout.out_at
        FROM trips t
-       JOIN vehicles v ON v.id = t.vehicle_id
-       JOIN drivers d ON d.id = t.driver_id
+       JOIN vehicles v ON v.id = t.vehicle_id AND v.tenant_id = t.tenant_id
+       JOIN drivers d ON d.id = t.driver_id AND d.tenant_id = t.tenant_id
        JOIN trip_out tout ON tout.trip_id = t.id
-       WHERE t.id = ?`
+       WHERE t.id = ? AND t.tenant_id = ?`
     )
-      .bind(tripId)
+      .bind(tripId, tenantId)
       .first<Record<string, unknown>>();
 
     if (!existing) {
@@ -1283,7 +1312,7 @@ export function registerTripRoutes(
       return c.json({ error: 'Enter the name of the person who did the closing checklist.' }, 400);
     }
 
-    const settings = await loadSettings(c.env.DB);
+    const settings = await loadSettings(c.env.DB, tenantId);
     const calc = calculateTripFuelAndMileage({
       mileageOut,
       mileageIn,
@@ -1347,24 +1376,30 @@ export function registerTripRoutes(
       )
       .run();
 
-    await c.env.DB.prepare("UPDATE trips SET status = 'CLOSED' WHERE id = ?").bind(tripId).run();
+    await c.env.DB.prepare("UPDATE trips SET status = 'CLOSED' WHERE id = ? AND tenant_id = ?")
+      .bind(tripId, tenantId)
+      .run();
     await c.env.DB.prepare(
-      'UPDATE vehicles SET last_known_mileage = ?, last_closing_mileage = ?, last_fuel_level = ? WHERE id = ?'
+      'UPDATE vehicles SET last_known_mileage = ?, last_closing_mileage = ?, last_fuel_level = ? WHERE id = ? AND tenant_id = ?'
     )
-      .bind(mileageIn, mileageIn, fuelIn, existing.vehicle_id)
+      .bind(mileageIn, mileageIn, fuelIn, existing.vehicle_id, tenantId)
       .run();
 
-    const closedRow = await c.env.DB.prepare(`${TRIP_SUMMARY_SELECT} WHERE t.id = ?`)
-      .bind(tripId)
+    const closedRow = await c.env.DB.prepare(`${TRIP_SUMMARY_SELECT} WHERE t.id = ? AND t.tenant_id = ?`)
+      .bind(tripId, tenantId)
       .first<Record<string, unknown>>();
+    const nowInMs = Date.now();
     const summary = mapTripSummaryRow(
       closedRow!,
       Number(settings.overdue_hire_hours || 24),
-      Date.now()
+      nowInMs,
+      toHarareDateStr(new Date(nowInMs)),
+      actor.role === 'DRIVER'
     );
 
     const tripType = existing.trip_type as TripType;
     await recordAudit(c.env.DB, {
+      tenantId,
       userId: actor.id,
       username: actor.username,
       userRole: actor.role,
@@ -1399,10 +1434,10 @@ export function registerTripRoutes(
         body: `${summary.driver_name} returned ${summary.reg_number} (+${calc.total_mileage.toLocaleString()} km, est. ${calc.est_fuel_litres} L vs gauge ${calc.gauge_fuel_litres} L).`,
         tripId,
       },
-      { env: c.env }
+      { env: c.env, tenantId }
     );
 
-    await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env });
+    await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env, tenantId });
 
     return c.json({ trip: summary, flags: summary.flags });
   });
@@ -1415,13 +1450,14 @@ export function registerTripRoutes(
     requireRole(['SUPERVISOR', 'ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const tripId = Number(c.req.param('id'));
       if (!Number.isInteger(tripId) || tripId <= 0) {
         return c.json({ error: 'Invalid trip ID.' }, 400);
       }
 
-      const tripRow = await c.env.DB.prepare('SELECT id, status FROM trips WHERE id = ?')
-        .bind(tripId)
+      const tripRow = await c.env.DB.prepare('SELECT id, status FROM trips WHERE id = ? AND tenant_id = ?')
+        .bind(tripId, tenantId)
         .first<{ id: number; status: string }>();
       if (!tripRow) {
         return c.json({ error: 'Trip record not found.' }, 404);
@@ -1456,10 +1492,10 @@ export function registerTripRoutes(
       }
 
       const res = await c.env.DB.prepare(
-        `INSERT INTO corrections (target_table, target_id, field_changes, reason, corrected_by)
-         VALUES (?, ?, ?, ?, ?)`
+        `INSERT INTO corrections (tenant_id, target_table, target_id, field_changes, reason, corrected_by)
+         VALUES (?, ?, ?, ?, ?, ?)`
       )
-        .bind(targetTable, tripId, JSON.stringify(fieldChanges), reason, actor.id)
+        .bind(tenantId, targetTable, tripId, JSON.stringify(fieldChanges), reason, actor.id)
         .run();
 
       const corrId = res.meta.last_row_id;
@@ -1467,9 +1503,9 @@ export function registerTripRoutes(
         `SELECT c.*, u.full_name AS corrected_by_name
          FROM corrections c
          JOIN users u ON u.id = c.corrected_by
-         WHERE c.id = ?`
+         WHERE c.id = ? AND c.tenant_id = ?`
       )
-        .bind(corrId)
+        .bind(corrId, tenantId)
         .first<Record<string, unknown>>();
 
       const correction: TripCorrection = {
@@ -1484,6 +1520,7 @@ export function registerTripRoutes(
       };
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -1509,7 +1546,7 @@ export function registerTripRoutes(
           body: `${actor.full_name} added a correction on ${targetTable}: "${reason}".`,
           tripId,
         },
-        { env: c.env }
+        { env: c.env, tenantId }
       );
 
       return c.json({ correction }, 201);

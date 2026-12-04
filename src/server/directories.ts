@@ -255,11 +255,12 @@ export const VEHICLE_SELECT_SQL = `
 `;
 
 const DRIVER_LINKED_SUBQUERIES_SQL = `
-  COALESCE(d.user_id, (SELECT u.id FROM users u WHERE u.driver_id = d.id ORDER BY u.id DESC LIMIT 1)) AS linked_user_id,
-  (SELECT u.username FROM users u WHERE u.id = d.user_id OR u.driver_id = d.id ORDER BY u.id DESC LIMIT 1) AS linked_username,
+  COALESCE(d.user_id, (SELECT u.id FROM users u WHERE u.tenant_id = d.tenant_id AND u.driver_id = d.id ORDER BY u.id DESC LIMIT 1)) AS linked_user_id,
+  (SELECT u.username FROM users u WHERE u.tenant_id = d.tenant_id AND (u.id = d.user_id OR u.driver_id = d.id) ORDER BY u.id DESC LIMIT 1) AS linked_username,
   CASE WHEN EXISTS (
     SELECT 1 FROM users u
-    WHERE (u.id = d.user_id OR u.driver_id = d.id)
+    WHERE u.tenant_id = d.tenant_id
+      AND (u.id = d.user_id OR u.driver_id = d.id)
       AND u.must_change_pin = 1
       AND u.temp_pin_enc IS NOT NULL
       AND u.temp_pin_enc != ''
@@ -268,7 +269,7 @@ const DRIVER_LINKED_SUBQUERIES_SQL = `
 
 const DRIVER_LIST_SELECT_SQL = `
   SELECT
-    d.id, d.full_name, d.licence_number, d.licence_code, d.phone, d.address, d.licence_expiry,
+    d.id, d.tenant_id, d.full_name, d.licence_number, d.licence_code, d.phone, d.address, d.licence_expiry,
     d.ddc_number, d.retest_cert_number, d.medical_cert_number,
     d.active, d.user_id, d.created_at, d.created_by,
     ${DRIVER_LINKED_SUBQUERIES_SQL},
@@ -304,6 +305,8 @@ export function registerDirectoryRoutes(
 
   // ---------------- VEHICLES DIRECTORY ----------------
   app.get('/vehicles', requireAuth, requirePinChanged(), async (c) => {
+    const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     const q = (c.req.query('q') || '').trim().toLowerCase();
     const status = (c.req.query('status') || '').trim();
     const condition = (c.req.query('condition') || '').trim();
@@ -313,8 +316,8 @@ export function registerDirectoryRoutes(
     const limit = Math.min(500, Math.max(1, Number(c.req.query('limit') || 25)));
     const offset = (page - 1) * limit;
 
-    const clauses: string[] = [];
-    const params: unknown[] = [];
+    const clauses: string[] = ['v.tenant_id = ?'];
+    const params: unknown[] = [tenantId];
 
     if (!includeInactive) {
       clauses.push('v.active = 1');
@@ -342,7 +345,7 @@ export function registerDirectoryRoutes(
       clauses.push("ot.trip_type = 'ERRAND'");
     }
 
-    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const whereSql = `WHERE ${clauses.join(' AND ')}`;
 
     const countRow = await c.env.DB.prepare(
       `SELECT COUNT(*) as total
@@ -371,13 +374,15 @@ export function registerDirectoryRoutes(
   });
 
   app.get('/vehicles/:id', requireAuth, requirePinChanged(), async (c) => {
+    const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     const id = Number(c.req.param('id'));
     if (!Number.isInteger(id) || id <= 0) {
       return c.json({ error: 'Invalid vehicle ID.' }, 400);
     }
 
-    const row = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ?`)
-      .bind(id)
+    const row = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ? AND v.tenant_id = ?`)
+      .bind(id, tenantId)
       .first<Record<string, unknown>>();
 
     if (!row) {
@@ -389,7 +394,7 @@ export function registerDirectoryRoutes(
          t.id, t.trip_type, t.status, t.client_name, t.destination, t.days_hired, t.expected_return_date,
          COALESCE(t.checklist_id, (
            SELECT c2.id FROM checklists c2
-           WHERE c2.trip_id = t.id AND c2.deleted_at IS NULL
+           WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL
            ORDER BY c2.id DESC LIMIT 1
          )) AS checklist_id,
          chk.status AS checklist_status,
@@ -402,44 +407,43 @@ export function registerDirectoryRoutes(
        LEFT JOIN trip_in tin ON tin.trip_id = t.id
        LEFT JOIN checklists chk ON chk.id = COALESCE(t.checklist_id, (
          SELECT c2.id FROM checklists c2
-         WHERE c2.trip_id = t.id AND c2.deleted_at IS NULL
+         WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL
          ORDER BY c2.id DESC LIMIT 1
        )) AND chk.deleted_at IS NULL
-       WHERE t.vehicle_id = ?
+       WHERE t.vehicle_id = ? AND t.tenant_id = ?
        ORDER BY t.id DESC
        LIMIT 30`
     )
-      .bind(id)
+      .bind(id, tenantId)
       .all<Record<string, unknown>>();
 
     const { results: conditionHistory } = await c.env.DB.prepare(
       `SELECT id, ts, user_id, username, user_role, action, entity, entity_id, old_json, new_json, ip, user_agent, prev_hash, hash
        FROM audit_log
-       WHERE entity = 'vehicles' AND entity_id = ?
+       WHERE tenant_id = ? AND entity = 'vehicles' AND entity_id = ?
        ORDER BY id DESC
        LIMIT 20`
     )
-      .bind(String(id))
+      .bind(tenantId, String(id))
       .all<AuditLogEntry>();
 
-    const actor = c.get('user')!;
     const checklistScopeSql =
       actor.role === 'DRIVER'
         ? actor.driver_id !== null
-          ? 'AND (created_by = ? OR trip_id IN (SELECT id FROM trips WHERE driver_id = ?))'
+          ? 'AND (created_by = ? OR trip_id IN (SELECT id FROM trips WHERE tenant_id = ? AND driver_id = ?))'
           : 'AND created_by = ?'
         : '';
     const checklistBindArgs: unknown[] =
       actor.role === 'DRIVER'
         ? actor.driver_id !== null
-          ? [id, actor.id, actor.driver_id]
-          : [id, actor.id]
-        : [id];
+          ? [id, tenantId, actor.id, tenantId, actor.driver_id]
+          : [id, tenantId, actor.id]
+        : [id, tenantId];
 
     const { results: checklists } = await c.env.DB.prepare(
       `SELECT id, trip_id, status, hirer_type, hirer_name, hire_date, return_date, mileage_out, mileage_in, fuel_out, fuel_in, created_at
        FROM checklists
-       WHERE vehicle_id = ? AND deleted_at IS NULL ${checklistScopeSql}
+       WHERE vehicle_id = ? AND tenant_id = ? AND deleted_at IS NULL ${checklistScopeSql}
        ORDER BY id DESC
        LIMIT 20`
     )
@@ -535,18 +539,22 @@ export function registerDirectoryRoutes(
         }
       }
 
-      const existing = await c.env.DB.prepare('SELECT id FROM vehicles WHERE reg_number = ?')
-        .bind(regNumber)
+      const tenantId = actor.tenant_id ?? 1;
+      const existing = await c.env.DB.prepare(
+        'SELECT id FROM vehicles WHERE UPPER(reg_number) = ? AND tenant_id = ?'
+      )
+        .bind(regNumber, tenantId)
         .first<{ id: number }>();
       if (existing) {
         return c.json({ error: `A vehicle with registration "${regNumber}" already exists.` }, 409);
       }
 
       const res = await c.env.DB.prepare(
-        `INSERT INTO vehicles (reg_number, vehicle_type, vehicle_class, make_model, colour, fuel_type, condition, last_known_mileage, next_service_due_km, next_service_mileage, active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+        `INSERT INTO vehicles (tenant_id, reg_number, vehicle_type, vehicle_class, make_model, colour, fuel_type, condition, last_known_mileage, next_service_due_km, next_service_mileage, active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
       )
         .bind(
+          tenantId,
           regNumber,
           vehicleType,
           vehicleClass,
@@ -561,12 +569,13 @@ export function registerDirectoryRoutes(
         .run();
 
       const newId = res.meta.last_row_id;
-      const createdRow = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ?`)
-        .bind(newId)
+      const createdRow = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ? AND v.tenant_id = ?`)
+        .bind(newId, tenantId)
         .first<Record<string, unknown>>();
       const created = mapVehicleRow(createdRow!);
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -594,11 +603,11 @@ export function registerDirectoryRoutes(
           title: `Vehicle added: ${created.reg_number}`,
           body: `${actor.full_name} added ${created.make_model} (${created.vehicle_type} · ${created.vehicle_class}) with mileage ${created.last_known_mileage.toLocaleString()} km.`,
         },
-        { env: c.env, roles: ['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER'] }
+        { env: c.env, tenantId, roles: ['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER'] }
       );
 
       if (created.next_service_due_km !== null && created.next_service_due_km !== undefined) {
-        await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env });
+        await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env, tenantId });
       }
 
       return c.json({ vehicle: created }, 201);
@@ -612,14 +621,15 @@ export function registerDirectoryRoutes(
     requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const isFleetAuth = actor.role === 'ADMIN' || actor.role === 'FLEET_MANAGER';
       const id = Number(c.req.param('id'));
       if (!Number.isInteger(id) || id <= 0) {
         return c.json({ error: 'Invalid vehicle ID.' }, 400);
       }
 
-      const existingRow = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ?`)
-        .bind(id)
+      const existingRow = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ? AND v.tenant_id = ?`)
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
       if (!existingRow) {
         return c.json({ error: 'Vehicle not found.' }, 404);
@@ -765,9 +775,9 @@ export function registerDirectoryRoutes(
 
       if (nextReg !== oldVehicle.reg_number) {
         const dup = await c.env.DB.prepare(
-          'SELECT id FROM vehicles WHERE reg_number = ? AND id != ?'
+          'SELECT id FROM vehicles WHERE UPPER(reg_number) = ? AND id != ? AND tenant_id = ?'
         )
-          .bind(nextReg, id)
+          .bind(nextReg, id, tenantId)
           .first<{ id: number }>();
         if (dup) {
           return c.json({ error: `Registration "${nextReg}" is already in use.` }, 409);
@@ -777,7 +787,7 @@ export function registerDirectoryRoutes(
       await c.env.DB.prepare(
         `UPDATE vehicles
          SET reg_number = ?, vehicle_type = ?, vehicle_class = ?, make_model = ?, colour = ?, fuel_type = ?, condition = ?, last_known_mileage = ?, next_service_due_km = ?, next_service_mileage = ?, active = ?
-         WHERE id = ?`
+         WHERE id = ? AND tenant_id = ?`
       )
         .bind(
           nextReg,
@@ -791,12 +801,13 @@ export function registerDirectoryRoutes(
           nextServiceDueKm,
           nextServiceDueKm,
           nextActive ? 1 : 0,
-          id
+          id,
+          tenantId
         )
         .run();
 
-      const updatedRow = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ?`)
-        .bind(id)
+      const updatedRow = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ? AND v.tenant_id = ?`)
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
       const updated = mapVehicleRow(updatedRow!);
 
@@ -804,6 +815,7 @@ export function registerDirectoryRoutes(
       const action = conditionChanged ? 'VEHICLE_CONDITION_CHANGED' : 'VEHICLE_UPDATED';
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -852,11 +864,11 @@ export function registerDirectoryRoutes(
             ? `${actor.full_name} changed ${updated.reg_number} (${updated.make_model}) from "${oldVehicle.condition}" to "${updated.condition}".`
             : `${actor.full_name} updated details for ${updated.reg_number} (${updated.make_model}).`,
         },
-        { env: c.env, roles: ['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER'] }
+        { env: c.env, tenantId, roles: ['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER'] }
       );
 
       if (updated.next_service_due_km !== null && updated.next_service_due_km !== undefined) {
-        await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env });
+        await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env, tenantId });
       }
 
       return c.json({ vehicle: updated });
@@ -870,13 +882,14 @@ export function registerDirectoryRoutes(
     requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const id = Number(c.req.param('id'));
       if (!Number.isInteger(id) || id <= 0) {
         return c.json({ error: 'Invalid vehicle ID.' }, 400);
       }
 
-      const existingRow = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ?`)
-        .bind(id)
+      const existingRow = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ? AND v.tenant_id = ?`)
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
       if (!existingRow) {
         return c.json({ error: 'Vehicle not found.' }, 404);
@@ -885,9 +898,9 @@ export function registerDirectoryRoutes(
       const oldVehicle = mapVehicleRow(existingRow);
 
       const openTrip = await c.env.DB.prepare(
-        "SELECT id, trip_type FROM trips WHERE vehicle_id = ? AND status = 'OPEN' LIMIT 1"
+        "SELECT id, trip_type FROM trips WHERE vehicle_id = ? AND tenant_id = ? AND status = 'OPEN' LIMIT 1"
       )
-        .bind(id)
+        .bind(id, tenantId)
         .first<{ id: number; trip_type: string }>();
       if (openTrip) {
         return c.json(
@@ -899,9 +912,9 @@ export function registerDirectoryRoutes(
       }
 
       const activeSubhire = await c.env.DB.prepare(
-        "SELECT id FROM subhire_receipts WHERE vehicle_id = ? AND status = 'ACTIVE' LIMIT 1"
+        "SELECT id FROM subhire_receipts WHERE vehicle_id = ? AND tenant_id = ? AND status = 'ACTIVE' LIMIT 1"
       )
-        .bind(id)
+        .bind(id, tenantId)
         .first<{ id: number }>();
       if (activeSubhire) {
         return c.json(
@@ -913,34 +926,34 @@ export function registerDirectoryRoutes(
       }
 
       const { results: tripRows } = await c.env.DB.prepare(
-        'SELECT id FROM trips WHERE vehicle_id = ?'
+        'SELECT id FROM trips WHERE vehicle_id = ? AND tenant_id = ?'
       )
-        .bind(id)
+        .bind(id, tenantId)
         .all<{ id: number }>();
       const tripIds = tripRows.map((r) => Number(r.id));
 
       if (tripIds.length > 0) {
         const placeholders = tripIds.map(() => '?').join(', ');
         await c.env.DB.prepare(
-          `UPDATE notifications SET trip_id = NULL WHERE trip_id IN (${placeholders})`
+          `UPDATE notifications SET trip_id = NULL WHERE tenant_id = ? AND trip_id IN (${placeholders})`
         )
-          .bind(...tripIds)
+          .bind(tenantId, ...tripIds)
           .run();
         await c.env.DB.prepare(
-          `DELETE FROM corrections WHERE target_table IN ('trips', 'trip_out', 'trip_in') AND target_id IN (${placeholders})`
+          `DELETE FROM corrections WHERE tenant_id = ? AND target_table IN ('trips', 'trip_out', 'trip_in') AND target_id IN (${placeholders})`
         )
-          .bind(...tripIds)
+          .bind(tenantId, ...tripIds)
           .run();
       }
 
-      await c.env.DB.prepare('UPDATE trips SET checklist_id = NULL WHERE vehicle_id = ?')
-        .bind(id)
+      await c.env.DB.prepare('UPDATE trips SET checklist_id = NULL WHERE vehicle_id = ? AND tenant_id = ?')
+        .bind(id, tenantId)
         .run();
-      await c.env.DB.prepare('UPDATE subhire_receipts SET checklist_id = NULL WHERE vehicle_id = ?')
-        .bind(id)
+      await c.env.DB.prepare('UPDATE subhire_receipts SET checklist_id = NULL WHERE vehicle_id = ? AND tenant_id = ?')
+        .bind(id, tenantId)
         .run();
-      await c.env.DB.prepare('DELETE FROM checklists WHERE vehicle_id = ?').bind(id).run();
-      await c.env.DB.prepare('DELETE FROM subhire_receipts WHERE vehicle_id = ?').bind(id).run();
+      await c.env.DB.prepare('DELETE FROM checklists WHERE vehicle_id = ? AND tenant_id = ?').bind(id, tenantId).run();
+      await c.env.DB.prepare('DELETE FROM subhire_receipts WHERE vehicle_id = ? AND tenant_id = ?').bind(id, tenantId).run();
 
       if (tripIds.length > 0) {
         const placeholders = tripIds.map(() => '?').join(', ');
@@ -950,19 +963,20 @@ export function registerDirectoryRoutes(
         await c.env.DB.prepare(`DELETE FROM trip_out WHERE trip_id IN (${placeholders})`)
           .bind(...tripIds)
           .run();
-        await c.env.DB.prepare('DELETE FROM trips WHERE vehicle_id = ?').bind(id).run();
+        await c.env.DB.prepare('DELETE FROM trips WHERE vehicle_id = ? AND tenant_id = ?').bind(id, tenantId).run();
       }
 
-      await c.env.DB.prepare('DELETE FROM vehicle_maintenance_logs WHERE vehicle_id = ?')
-        .bind(id)
+      await c.env.DB.prepare('DELETE FROM vehicle_maintenance_logs WHERE vehicle_id = ? AND tenant_id = ?')
+        .bind(id, tenantId)
         .run();
-      await c.env.DB.prepare('DELETE FROM garage_visits WHERE vehicle_id = ?').bind(id).run();
-      await c.env.DB.prepare('DELETE FROM parts_purchase_requests WHERE vehicle_id = ?')
-        .bind(id)
+      await c.env.DB.prepare('DELETE FROM garage_visits WHERE vehicle_id = ? AND tenant_id = ?').bind(id, tenantId).run();
+      await c.env.DB.prepare('DELETE FROM parts_purchase_requests WHERE vehicle_id = ? AND tenant_id = ?')
+        .bind(id, tenantId)
         .run();
-      await c.env.DB.prepare('DELETE FROM vehicles WHERE id = ?').bind(id).run();
+      await c.env.DB.prepare('DELETE FROM vehicles WHERE id = ? AND tenant_id = ?').bind(id, tenantId).run();
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -989,7 +1003,7 @@ export function registerDirectoryRoutes(
           title: `Vehicle deleted: ${oldVehicle.reg_number}`,
           body: `${actor.full_name} permanently removed ${oldVehicle.make_model} (${oldVehicle.reg_number}) from the Vehicle Directory.`,
         },
-        { env: c.env, roles: ['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER'] }
+        { env: c.env, tenantId, roles: ['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER'] }
       );
 
       return c.json({ ok: true, deleted_id: id, reg_number: oldVehicle.reg_number });
@@ -999,29 +1013,37 @@ export function registerDirectoryRoutes(
   // ---------------- DRIVERS DIRECTORY ----------------
   app.get('/drivers', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
+    const isDriverRole = actor.role === 'DRIVER';
     const canSeeMissingWarnings =
       actor.role === 'ADMIN' || actor.role === 'SUPERVISOR' || actor.role === 'FLEET_MANAGER';
 
     const q = (c.req.query('q') || '').trim().toLowerCase();
     const status = (c.req.query('status') || '').trim();
-    const expiringOnly = c.req.query('expiring') === '1';
-    const includeInactive = c.req.query('includeInactive') === '1';
+    const expiringOnly = !isDriverRole && c.req.query('expiring') === '1';
+    const includeInactive = !isDriverRole && c.req.query('includeInactive') === '1';
     const page = Math.max(1, Number(c.req.query('page') || 1));
     const limit = Math.min(500, Math.max(1, Number(c.req.query('limit') || 25)));
     const offset = (page - 1) * limit;
 
-    const clauses: string[] = [];
-    const params: unknown[] = [];
+    const clauses: string[] = ['d.tenant_id = ?'];
+    const params: unknown[] = [tenantId];
 
     if (!includeInactive) {
       clauses.push('d.active = 1');
     }
     if (q) {
-      clauses.push(
-        "(LOWER(d.full_name) LIKE ? OR LOWER(COALESCE(d.licence_number, '')) LIKE ? OR LOWER(COALESCE(d.licence_code, '')) LIKE ? OR LOWER(d.phone) LIKE ? OR LOWER(COALESCE(d.ddc_number, '')) LIKE ? OR LOWER(COALESCE(d.retest_cert_number, '')) LIKE ? OR LOWER(COALESCE(d.medical_cert_number, '')) LIKE ?)"
-      );
-      const like = `%${q}%`;
-      params.push(like, like, like, like, like, like, like);
+      if (isDriverRole) {
+        // Signed-in Drivers may only search by driver full name (prevents PII search oracle)
+        clauses.push('LOWER(d.full_name) LIKE ?');
+        params.push(`%${q}%`);
+      } else {
+        clauses.push(
+          "(LOWER(d.full_name) LIKE ? OR LOWER(COALESCE(d.licence_number, '')) LIKE ? OR LOWER(COALESCE(d.licence_code, '')) LIKE ? OR LOWER(d.phone) LIKE ? OR LOWER(COALESCE(d.ddc_number, '')) LIKE ? OR LOWER(COALESCE(d.retest_cert_number, '')) LIKE ? OR LOWER(COALESCE(d.medical_cert_number, '')) LIKE ?)"
+        );
+        const like = `%${q}%`;
+        params.push(like, like, like, like, like, like, like);
+      }
     }
     if (status === 'Available') {
       clauses.push('ot.id IS NULL');
@@ -1031,7 +1053,7 @@ export function registerDirectoryRoutes(
       clauses.push("ot.trip_type = 'ERRAND'");
     }
 
-    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const whereSql = `WHERE ${clauses.join(' AND ')}`;
 
     const { results } = await c.env.DB.prepare(
       `${DRIVER_LIST_SELECT_SQL}
@@ -1040,6 +1062,41 @@ export function registerDirectoryRoutes(
     )
       .bind(...params)
       .all<Record<string, unknown>>();
+
+    if (isDriverRole) {
+      const redactedDrivers: Driver[] = results.map((r) => ({
+        id: Number(r.id),
+        full_name: String(r.full_name),
+        licence_number: null,
+        licence_code: null,
+        phone: '',
+        address: '',
+        licence_expiry: null,
+        has_licence_document: false,
+        ddc_number: null,
+        has_ddc_document: false,
+        retest_cert_number: null,
+        has_retest_document: false,
+        medical_cert_number: null,
+        has_medical_document: false,
+        active: Number(r.active) === 1,
+        created_at: String(r.created_at),
+        created_by: null,
+        derived_status: toDerivedStatus(r.open_trip_type),
+        open_trip_id: r.open_trip_id ? Number(r.open_trip_id) : null,
+        licence_status: 'NONE',
+        days_to_expiry: null,
+      }));
+      const paginated = redactedDrivers.slice(offset, offset + limit);
+      return c.json({
+        items: paginated,
+        total: redactedDrivers.length,
+        expiringCount: 0,
+        missingDocsCount: 0,
+        page,
+        limit,
+      });
+    }
 
     const isAdmin = actor.role === 'ADMIN';
     const allMapped = results.map((r) =>
@@ -1076,6 +1133,7 @@ export function registerDirectoryRoutes(
 
   app.get('/drivers/:id', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     const canSeeMissingWarnings =
       actor.role === 'ADMIN' || actor.role === 'SUPERVISOR' || actor.role === 'FLEET_MANAGER';
     const id = Number(c.req.param('id'));
@@ -1083,8 +1141,15 @@ export function registerDirectoryRoutes(
       return c.json({ error: 'Invalid driver ID.' }, 400);
     }
 
-    const row = await c.env.DB.prepare(`${DRIVER_DETAIL_SELECT_SQL} WHERE d.id = ?`)
-      .bind(id)
+    if (actor.role === 'DRIVER' && actor.driver_id !== id) {
+      return c.json(
+        { error: "Drivers cannot view another driver's personal details." },
+        403
+      );
+    }
+
+    const row = await c.env.DB.prepare(`${DRIVER_DETAIL_SELECT_SQL} WHERE d.id = ? AND d.tenant_id = ?`)
+      .bind(id, tenantId)
       .first<Record<string, unknown>>();
     if (!row) {
       return c.json({ error: 'Driver not found.' }, 404);
@@ -1095,7 +1160,7 @@ export function registerDirectoryRoutes(
          t.id, t.trip_type, t.status, t.client_name, t.destination, t.days_hired, t.expected_return_date,
          COALESCE(t.checklist_id, (
            SELECT c2.id FROM checklists c2
-           WHERE c2.trip_id = t.id AND c2.deleted_at IS NULL
+           WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL
            ORDER BY c2.id DESC LIMIT 1
          )) AS checklist_id,
          chk.status AS checklist_status,
@@ -1108,14 +1173,14 @@ export function registerDirectoryRoutes(
        LEFT JOIN trip_in tin ON tin.trip_id = t.id
        LEFT JOIN checklists chk ON chk.id = COALESCE(t.checklist_id, (
          SELECT c2.id FROM checklists c2
-         WHERE c2.trip_id = t.id AND c2.deleted_at IS NULL
+         WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL
          ORDER BY c2.id DESC LIMIT 1
        )) AND chk.deleted_at IS NULL
-       WHERE t.driver_id = ?
+       WHERE t.driver_id = ? AND t.tenant_id = ?
        ORDER BY t.id DESC
        LIMIT 30`
     )
-      .bind(id)
+      .bind(id, tenantId)
       .all<Record<string, unknown>>();
 
     return c.json({
@@ -1136,13 +1201,16 @@ export function registerDirectoryRoutes(
     requireRole(['ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const driverId = Number(c.req.param('id'));
       if (!Number.isInteger(driverId) || driverId <= 0) {
         return c.json({ error: 'Invalid driver ID.' }, 400);
       }
 
-      const driverRow = await c.env.DB.prepare('SELECT id, full_name, user_id FROM drivers WHERE id = ?')
-        .bind(driverId)
+      const driverRow = await c.env.DB.prepare(
+        'SELECT id, full_name, user_id FROM drivers WHERE id = ? AND tenant_id = ?'
+      )
+        .bind(driverId, tenantId)
         .first<{ id: number; full_name: string; user_id: number | null }>();
       if (!driverRow) {
         return c.json({ error: 'Driver not found.' }, 404);
@@ -1151,11 +1219,11 @@ export function registerDirectoryRoutes(
       const userRow = await c.env.DB.prepare(
         `SELECT id, username, full_name, must_change_pin, temp_pin_enc
          FROM users
-         WHERE driver_id = ? OR id = ?
+         WHERE tenant_id = ? AND (driver_id = ? OR id = ?)
          ORDER BY id DESC
          LIMIT 1`
       )
-        .bind(driverId, driverRow.user_id ?? -1)
+        .bind(tenantId, driverId, driverRow.user_id ?? -1)
         .first<{
           id: number;
           username: string;
@@ -1191,6 +1259,7 @@ export function registerDirectoryRoutes(
       }
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -1258,14 +1327,15 @@ export function registerDirectoryRoutes(
         ? String(body.medical_cert_number).trim().toUpperCase() || null
         : null;
 
+      const tenantId = actor.tenant_id ?? 1;
       if (!fullName || fullName.length < 2) {
         return c.json({ error: 'Enter the driver’s full name.' }, 400);
       }
-      if (licenceNumber && licenceNumber.length < 2) {
-        return c.json({ error: 'Licence number must be at least 2 characters when provided.' }, 400);
+      if (!licenceNumber || licenceNumber.length < 2) {
+        return c.json({ error: "Enter the driver's licence number (at least 2 characters)." }, 400);
       }
-      if (!phone || phone.length < 5) {
-        return c.json({ error: 'Enter a contact phone number for the driver.' }, 400);
+      if (phone && phone.length < 5) {
+        return c.json({ error: 'Contact phone number must be at least 5 characters when provided.' }, 400);
       }
       if (licenceExpiry && !/^\d{4}-\d{2}-\d{2}$/.test(licenceExpiry)) {
         return c.json({ error: 'Licence expiry date must be in YYYY-MM-DD format.' }, 400);
@@ -1280,63 +1350,50 @@ export function registerDirectoryRoutes(
       const medDoc = validateDocumentDataUrl(body.medical_document, 'Medical Certificate');
       if (!medDoc.ok) return c.json({ error: medDoc.error }, 400);
 
-      if (licenceNumber) {
-        const existing = await c.env.DB.prepare(
-          `SELECT id FROM drivers WHERE UPPER(licence_number) = ? AND licence_number NOT LIKE '${UNRECORDED_LICENCE_PREFIX}%'`
-        )
-          .bind(licenceNumber)
-          .first<{ id: number }>();
-        if (existing) {
-          return c.json(
-            { error: `A driver with licence number "${licenceNumber}" is already registered.` },
-            409
-          );
-        }
+      const existing = await c.env.DB.prepare(
+        `SELECT id FROM drivers WHERE tenant_id = ? AND UPPER(licence_number) = ? AND licence_number NOT LIKE '${UNRECORDED_LICENCE_PREFIX}%'`
+      )
+        .bind(tenantId, licenceNumber)
+        .first<{ id: number }>();
+      if (existing) {
+        return c.json(
+          { error: `A driver with licence number "${licenceNumber}" is already registered.` },
+          409
+        );
       }
 
-      const insertDriver = async (licVal: string | null) =>
-        c.env.DB.prepare(
-          `INSERT INTO drivers (
-             full_name, licence_number, licence_code, phone, address, licence_expiry,
-             licence_document, ddc_number, ddc_document,
-             retest_cert_number, retest_document,
-             medical_cert_number, medical_document,
-             active, created_by
-           )
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
+      const res = await c.env.DB.prepare(
+        `INSERT INTO drivers (
+           tenant_id, full_name, licence_number, licence_code, phone, address, licence_expiry,
+           licence_document, ddc_number, ddc_document,
+           retest_cert_number, retest_document,
+           medical_cert_number, medical_document,
+           active, created_by
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
+      )
+        .bind(
+          tenantId,
+          fullName,
+          licenceNumber,
+          licenceCode,
+          phone,
+          address,
+          licenceExpiry,
+          licDoc.value,
+          ddcNumber,
+          ddcDoc.value,
+          retestCertNumber,
+          retestDoc.value,
+          medicalCertNumber,
+          medDoc.value,
+          actor.id
         )
-          .bind(
-            fullName,
-            licVal,
-            licenceCode,
-            phone,
-            address,
-            licenceExpiry,
-            licDoc.value,
-            ddcNumber,
-            ddcDoc.value,
-            retestCertNumber,
-            retestDoc.value,
-            medicalCertNumber,
-            medDoc.value,
-            actor.id
-          )
-          .run();
-
-      let res;
-      try {
-        res = await insertDriver(licenceNumber);
-      } catch (err) {
-        if (licenceNumber === null && isNotNullLicenceError(err)) {
-          res = await insertDriver(makeUnrecordedLicenceSentinel());
-        } else {
-          throw err;
-        }
-      }
+        .run();
 
       const newId = res.meta.last_row_id;
-      const createdRow = await c.env.DB.prepare(`${DRIVER_DETAIL_SELECT_SQL} WHERE d.id = ?`)
-        .bind(newId)
+      const createdRow = await c.env.DB.prepare(`${DRIVER_DETAIL_SELECT_SQL} WHERE d.id = ? AND d.tenant_id = ?`)
+        .bind(newId, tenantId)
         .first<Record<string, unknown>>();
       const created = mapDriverRow(createdRow!, {
         includeDocuments: true,
@@ -1344,6 +1401,7 @@ export function registerDirectoryRoutes(
       });
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -1375,11 +1433,9 @@ export function registerDirectoryRoutes(
           eventType: 'DRIVER_CREATED',
           priority: created.licence_status === 'EXPIRED' ? 'HIGH' : 'NORMAL',
           title: `Driver added: ${created.full_name}`,
-          body: `${actor.full_name} added driver ${created.full_name} (${
-            created.licence_number ? `Licence ${created.licence_number}` : 'No licence recorded yet'
-          }).`,
+          body: `${actor.full_name} added driver ${created.full_name} (Licence ${created.licence_number}).`,
         },
-        { env: c.env }
+        { env: c.env, tenantId }
       );
 
       return c.json({ driver: created }, 201);
@@ -1393,13 +1449,14 @@ export function registerDirectoryRoutes(
     requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const id = Number(c.req.param('id'));
       if (!Number.isInteger(id) || id <= 0) {
         return c.json({ error: 'Invalid driver ID.' }, 400);
       }
 
-      const existingRow = await c.env.DB.prepare(`${DRIVER_DETAIL_SELECT_SQL} WHERE d.id = ?`)
-        .bind(id)
+      const existingRow = await c.env.DB.prepare(`${DRIVER_DETAIL_SELECT_SQL} WHERE d.id = ? AND d.tenant_id = ?`)
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
       if (!existingRow) {
         return c.json({ error: 'Driver not found.' }, 404);
@@ -1475,11 +1532,14 @@ export function registerDirectoryRoutes(
       if (!nextName || nextName.length < 2) {
         return c.json({ error: 'Enter the driver’s full name.' }, 400);
       }
-      if (nextLicence && nextLicence.length < 2) {
-        return c.json({ error: 'Licence number must be at least 2 characters when provided.' }, 400);
+      if (body.licence_number !== undefined && (!nextLicence || nextLicence.length < 2)) {
+        return c.json({ error: "Driving licence number is required (at least 2 characters)." }, 400);
       }
-      if (!nextPhone || nextPhone.length < 5) {
-        return c.json({ error: 'Enter a contact phone number.' }, 400);
+      if (nextLicence && nextLicence.length < 2) {
+        return c.json({ error: 'Licence number must be at least 2 characters.' }, 400);
+      }
+      if (nextPhone && nextPhone.length < 5) {
+        return c.json({ error: 'Contact phone number must be at least 5 characters when provided.' }, 400);
       }
       if (nextExpiry && !/^\d{4}-\d{2}-\d{2}$/.test(nextExpiry)) {
         return c.json({ error: 'Licence expiry date must be in YYYY-MM-DD format.' }, 400);
@@ -1517,9 +1577,9 @@ export function registerDirectoryRoutes(
 
       if (nextLicence && nextLicence !== oldDriver.licence_number) {
         const dup = await c.env.DB.prepare(
-          `SELECT id FROM drivers WHERE UPPER(licence_number) = ? AND id != ? AND licence_number NOT LIKE '${UNRECORDED_LICENCE_PREFIX}%'`
+          `SELECT id FROM drivers WHERE tenant_id = ? AND UPPER(licence_number) = ? AND id != ? AND licence_number NOT LIKE '${UNRECORDED_LICENCE_PREFIX}%'`
         )
-          .bind(nextLicence, id)
+          .bind(tenantId, nextLicence, id)
           .first<{ id: number }>();
         if (dup) {
           return c.json(
@@ -1542,7 +1602,7 @@ export function registerDirectoryRoutes(
         'active = ?',
         ...docUpdates.map(([col]) => `${col} = ?`),
       ];
-      const updateSql = `UPDATE drivers SET ${setFragments.join(', ')} WHERE id = ?`;
+      const updateSql = `UPDATE drivers SET ${setFragments.join(', ')} WHERE id = ? AND tenant_id = ?`;
       const runUpdate = async (licVal: string | null) =>
         c.env.DB.prepare(updateSql)
           .bind(
@@ -1557,7 +1617,8 @@ export function registerDirectoryRoutes(
             nextMedicalNumber,
             nextActive ? 1 : 0,
             ...docUpdates.map(([, val]) => val),
-            id
+            id,
+            tenantId
           )
           .run();
 
@@ -1571,8 +1632,8 @@ export function registerDirectoryRoutes(
         }
       }
 
-      const updatedRow = await c.env.DB.prepare(`${DRIVER_DETAIL_SELECT_SQL} WHERE d.id = ?`)
-        .bind(id)
+      const updatedRow = await c.env.DB.prepare(`${DRIVER_DETAIL_SELECT_SQL} WHERE d.id = ? AND d.tenant_id = ?`)
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
       const updated = mapDriverRow(updatedRow!, {
         includeDocuments: true,
@@ -1580,6 +1641,7 @@ export function registerDirectoryRoutes(
       });
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -1632,7 +1694,7 @@ export function registerDirectoryRoutes(
             updated.licence_number ?? 'No licence recorded'
           }).`,
         },
-        { env: c.env }
+        { env: c.env, tenantId }
       );
 
       return c.json({ driver: updated });
@@ -1646,13 +1708,14 @@ export function registerDirectoryRoutes(
     requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const id = Number(c.req.param('id'));
       if (!Number.isInteger(id) || id <= 0) {
         return c.json({ error: 'Invalid driver ID.' }, 400);
       }
 
-      const existingRow = await c.env.DB.prepare(`${DRIVER_DETAIL_SELECT_SQL} WHERE d.id = ?`)
-        .bind(id)
+      const existingRow = await c.env.DB.prepare(`${DRIVER_DETAIL_SELECT_SQL} WHERE d.id = ? AND d.tenant_id = ?`)
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
       if (!existingRow) {
         return c.json({ error: 'Driver not found.' }, 404);
@@ -1664,9 +1727,9 @@ export function registerDirectoryRoutes(
       });
 
       const openTrip = await c.env.DB.prepare(
-        "SELECT id, trip_type FROM trips WHERE driver_id = ? AND status = 'OPEN' LIMIT 1"
+        "SELECT id, trip_type FROM trips WHERE driver_id = ? AND tenant_id = ? AND status = 'OPEN' LIMIT 1"
       )
-        .bind(id)
+        .bind(id, tenantId)
         .first<{ id: number; trip_type: string }>();
       if (openTrip) {
         return c.json(
@@ -1677,31 +1740,33 @@ export function registerDirectoryRoutes(
         );
       }
 
-      await c.env.DB.prepare('UPDATE users SET driver_id = NULL WHERE driver_id = ?').bind(id).run();
+      await c.env.DB.prepare('UPDATE users SET driver_id = NULL WHERE driver_id = ? AND tenant_id = ?')
+        .bind(id, tenantId)
+        .run();
 
       const { results: tripRows } = await c.env.DB.prepare(
-        'SELECT id FROM trips WHERE driver_id = ?'
+        'SELECT id FROM trips WHERE driver_id = ? AND tenant_id = ?'
       )
-        .bind(id)
+        .bind(id, tenantId)
         .all<{ id: number }>();
       const tripIds = tripRows.map((r) => Number(r.id));
 
       if (tripIds.length > 0) {
         const placeholders = tripIds.map(() => '?').join(', ');
         await c.env.DB.prepare(
-          `UPDATE notifications SET trip_id = NULL WHERE trip_id IN (${placeholders})`
+          `UPDATE notifications SET trip_id = NULL WHERE tenant_id = ? AND trip_id IN (${placeholders})`
         )
-          .bind(...tripIds)
+          .bind(tenantId, ...tripIds)
           .run();
         await c.env.DB.prepare(
-          `UPDATE checklists SET trip_id = NULL WHERE trip_id IN (${placeholders})`
+          `UPDATE checklists SET trip_id = NULL WHERE tenant_id = ? AND trip_id IN (${placeholders})`
         )
-          .bind(...tripIds)
+          .bind(tenantId, ...tripIds)
           .run();
         await c.env.DB.prepare(
-          `DELETE FROM corrections WHERE target_table IN ('trips', 'trip_out', 'trip_in') AND target_id IN (${placeholders})`
+          `DELETE FROM corrections WHERE tenant_id = ? AND target_table IN ('trips', 'trip_out', 'trip_in') AND target_id IN (${placeholders})`
         )
-          .bind(...tripIds)
+          .bind(tenantId, ...tripIds)
           .run();
         await c.env.DB.prepare(`DELETE FROM trip_in WHERE trip_id IN (${placeholders})`)
           .bind(...tripIds)
@@ -1709,12 +1774,13 @@ export function registerDirectoryRoutes(
         await c.env.DB.prepare(`DELETE FROM trip_out WHERE trip_id IN (${placeholders})`)
           .bind(...tripIds)
           .run();
-        await c.env.DB.prepare('DELETE FROM trips WHERE driver_id = ?').bind(id).run();
+        await c.env.DB.prepare('DELETE FROM trips WHERE driver_id = ? AND tenant_id = ?').bind(id, tenantId).run();
       }
 
-      await c.env.DB.prepare('DELETE FROM drivers WHERE id = ?').bind(id).run();
+      await c.env.DB.prepare('DELETE FROM drivers WHERE id = ? AND tenant_id = ?').bind(id, tenantId).run();
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -1738,7 +1804,7 @@ export function registerDirectoryRoutes(
           title: `Driver deleted: ${oldDriver.full_name}`,
           body: `${actor.full_name} permanently removed driver ${oldDriver.full_name} from the Drivers Directory.`,
         },
-        { env: c.env, roles: ['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER'] }
+        { env: c.env, tenantId, roles: ['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER'] }
       );
 
       return c.json({ ok: true, deleted_id: id, full_name: oldDriver.full_name });

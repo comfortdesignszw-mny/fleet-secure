@@ -17,7 +17,9 @@ import { registerDirectoryRoutes } from './directories';
 import {
   ensureInitialSeed,
   ensureUsersRoleConstraintAllowsFleetManager,
+  seedDefaultChecklistTemplates,
   seedPreviewDemoData,
+  seedTenantDefaultSettings,
   type DemoSeedCounts,
 } from './seed';
 import { notifyManagersInApp, registerNotificationRoutes } from './notifications';
@@ -126,13 +128,25 @@ function mapUserRow(row: Record<string, unknown>): UserPublic {
   };
 }
 
-async function getAllSettings(db: D1DatabaseLike): Promise<AppSettings> {
-  const { results } = await db.prepare('SELECT key, value FROM settings').all<{ key: string; value: string }>();
+async function getAllSettings(db: D1DatabaseLike, tenantId = 1): Promise<AppSettings> {
+  const { results } = await db
+    .prepare('SELECT key, value FROM settings WHERE tenant_id = ?')
+    .bind(tenantId)
+    .all<{ key: string; value: string }>();
   const merged: Record<string, string> = { ...DEFAULT_SETTINGS };
   for (const row of results) {
     merged[row.key] = row.value;
   }
   return merged as unknown as AppSettings;
+}
+
+function makeTenantSlugBase(companyName: string): string {
+  const clean = companyName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36);
+  return clean || 'company';
 }
 
 export function createApp() {
@@ -340,12 +354,21 @@ export function createApp() {
       return c.json({ error: 'Your session has expired. Please sign in again.' }, 401);
     }
     const row = await c.env.DB.prepare(
-      'SELECT id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ?'
+      `SELECT u.id, u.tenant_id, u.username, u.full_name, u.role, u.active, u.must_change_pin, u.driver_id, u.created_at,
+              t.active AS tenant_active
+       FROM users u
+       JOIN tenants t ON t.id = u.tenant_id
+       WHERE u.id = ?`
     )
       .bind(payload.uid)
       .first<Record<string, unknown>>();
 
-    if (!row || Number(row.active) !== 1) {
+    if (
+      !row ||
+      Number(row.active) !== 1 ||
+      Number(row.tenant_active) !== 1 ||
+      (payload.tid !== undefined && Number(row.tenant_id) !== payload.tid)
+    ) {
       deleteCookie(c, SESSION_COOKIE, getSessionCookieOptions(c));
       return c.json({ error: 'Your account is inactive. Contact an Administrator.' }, 401);
     }
@@ -386,20 +409,50 @@ export function createApp() {
   });
 
   app.get('/public/branding', async (c) => {
-    const settings = await getAllSettings(c.env.DB);
+    let tenantId = 1;
+    const token = getRequestSessionToken(c);
+    if (token) {
+      const payload = await verifySession(token, getSessionSecret(c.env));
+      if (payload?.uid) {
+        const uRow = await c.env.DB.prepare(
+          `SELECT u.tenant_id FROM users u JOIN tenants t ON t.id = u.tenant_id
+           WHERE u.id = ? AND u.active = 1 AND t.active = 1`
+        )
+          .bind(payload.uid)
+          .first<{ tenant_id: number }>();
+        if (uRow?.tenant_id) {
+          tenantId = Number(uRow.tenant_id);
+        }
+      }
+    }
+    const settings = await getAllSettings(c.env.DB, tenantId);
     return c.json({
       company_name: settings.company_name,
       company_logo: settings.company_logo || '',
     });
   });
 
-  // ---------------- PREVIEW SANDBOX & ADMIN SIGNUP ----------------
+  // ---------------- MULTI-TENANT ADMIN SIGNUP & PREVIEW SANDBOX ----------------
   app.get('/auth/preview-status', async (c) => {
     const previewSignupEnabled = c.env.ALLOW_PREVIEW_SIGNUP === 'true';
+    let tenantId = 1;
+    const token = getRequestSessionToken(c);
+    if (token) {
+      const payload = await verifySession(token, getSessionSecret(c.env));
+      if (payload?.tid) {
+        tenantId = payload.tid;
+      }
+    }
     const [vRow, dRow, tRow] = await Promise.all([
-      c.env.DB.prepare('SELECT COUNT(*) as cnt FROM vehicles').first<{ cnt: number }>(),
-      c.env.DB.prepare('SELECT COUNT(*) as cnt FROM drivers').first<{ cnt: number }>(),
-      c.env.DB.prepare('SELECT COUNT(*) as cnt FROM trips').first<{ cnt: number }>(),
+      c.env.DB.prepare('SELECT COUNT(*) as cnt FROM vehicles WHERE tenant_id = ?')
+        .bind(tenantId)
+        .first<{ cnt: number }>(),
+      c.env.DB.prepare('SELECT COUNT(*) as cnt FROM drivers WHERE tenant_id = ?')
+        .bind(tenantId)
+        .first<{ cnt: number }>(),
+      c.env.DB.prepare('SELECT COUNT(*) as cnt FROM trips WHERE tenant_id = ?')
+        .bind(tenantId)
+        .first<{ cnt: number }>(),
     ]);
     return c.json({
       previewSignupEnabled,
@@ -410,14 +463,8 @@ export function createApp() {
   });
 
   app.post('/auth/signup-admin', async (c) => {
-    if (c.env.ALLOW_PREVIEW_SIGNUP !== 'true') {
-      return c.json(
-        { error: 'Preview Admin sign-up is disabled in this environment.' },
-        403
-      );
-    }
-
     let body: {
+      company_name?: string;
       full_name?: string;
       username?: string;
       pin?: string;
@@ -429,11 +476,16 @@ export function createApp() {
       return c.json({ error: 'Invalid request format.' }, 400);
     }
 
+    const companyName = (body.company_name ?? '').trim();
     const fullName = (body.full_name ?? '').trim();
     const username = (body.username ?? '').trim().toLowerCase();
     const pin = String(body.pin ?? '').trim();
-    const loadDemoData = body.load_demo_data !== false;
+    const previewEnabled = c.env.ALLOW_PREVIEW_SIGNUP === 'true';
+    const loadDemoData = previewEnabled && body.load_demo_data === true;
 
+    if (!companyName || companyName.length < 2) {
+      return c.json({ error: 'Enter your company or business name (at least 2 characters).' }, 400);
+    }
     if (!fullName || fullName.length < 2) {
       return c.json({ error: 'Enter your full name (at least 2 characters).' }, 400);
     }
@@ -463,25 +515,45 @@ export function createApp() {
       );
     }
 
+    const slugBase = makeTenantSlugBase(companyName);
+    let tenantSlug = slugBase;
+    const existingSlug = await c.env.DB.prepare('SELECT id FROM tenants WHERE slug = ?')
+      .bind(tenantSlug)
+      .first<{ id: number }>();
+    if (existingSlug) {
+      tenantSlug = `${slugBase}-${crypto.randomUUID().slice(0, 6)}`;
+    }
+
+    const tenantRes = await c.env.DB.prepare(
+      `INSERT INTO tenants (slug, name, logo_data_url, active)
+       VALUES (?, ?, '', 1)`
+    )
+      .bind(tenantSlug, companyName)
+      .run();
+    const newTenantId = Number(tenantRes.meta.last_row_id);
+
+    await seedTenantDefaultSettings(c.env.DB, newTenantId, companyName);
+    await seedDefaultChecklistTemplates(c.env.DB, newTenantId);
+
     const pinHash = await hashPin(pin);
     const res = await c.env.DB.prepare(
-      `INSERT INTO users (username, full_name, role, pin_hash, active, must_change_pin)
-       VALUES (?, ?, 'ADMIN', ?, 1, 0)`
+      `INSERT INTO users (tenant_id, username, full_name, role, pin_hash, active, must_change_pin)
+       VALUES (?, ?, ?, 'ADMIN', ?, 1, 0)`
     )
-      .bind(username, fullName, pinHash)
+      .bind(newTenantId, username, fullName, pinHash)
       .run();
 
     const newId = res.meta.last_row_id;
 
     await c.env.DB.prepare(
-      `INSERT INTO notification_recipients (user_id, channel, destination, active)
-       VALUES (?, 'IN_APP', '', 1)`
+      `INSERT INTO notification_recipients (tenant_id, user_id, channel, destination, active)
+       VALUES (?, ?, 'IN_APP', '', 1)`
     )
-      .bind(newId)
+      .bind(newTenantId, newId)
       .run();
 
     const createdRow = await c.env.DB.prepare(
-      'SELECT id, username, full_name, role, active, must_change_pin, created_at FROM users WHERE id = ?'
+      'SELECT id, tenant_id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ?'
     )
       .bind(newId)
       .first<Record<string, unknown>>();
@@ -491,26 +563,35 @@ export function createApp() {
     const ua = getUserAgent(c);
 
     await recordAudit(c.env.DB, {
+      tenantId: newTenantId,
       userId: user.id,
       username: user.username,
       userRole: user.role,
-      action: 'AUTH_PREVIEW_ADMIN_SIGNUP',
-      entity: 'users',
-      entityId: user.id,
-      newValue: { username: user.username, full_name: user.full_name, role: 'ADMIN' },
+      action: 'AUTH_TENANT_ADMIN_SIGNUP',
+      entity: 'tenants',
+      entityId: newTenantId,
+      newValue: {
+        tenant_id: newTenantId,
+        company_name: companyName,
+        slug: tenantSlug,
+        username: user.username,
+        full_name: user.full_name,
+        role: 'ADMIN',
+      },
       ip,
       userAgent: ua,
     });
 
     let demoSeeded: DemoSeedCounts | null = null;
     if (loadDemoData) {
-      demoSeeded = await seedPreviewDemoData(c.env.DB, user.id);
+      demoSeeded = await seedPreviewDemoData(c.env.DB, user.id, newTenantId);
       if (
         demoSeeded.vehiclesAdded > 0 ||
         demoSeeded.driversAdded > 0 ||
         demoSeeded.tripsAdded > 0
       ) {
         await recordAudit(c.env.DB, {
+          tenantId: newTenantId,
           userId: user.id,
           username: user.username,
           userRole: user.role,
@@ -525,7 +606,7 @@ export function createApp() {
     }
 
     const token = await signSession(
-      { id: user.id, username: user.username, role: user.role },
+      { id: user.id, tenant_id: user.tenant_id, username: user.username, role: user.role },
       getSessionSecret(c.env)
     );
 
@@ -534,7 +615,15 @@ export function createApp() {
       maxAge: 60 * 60 * 12,
     });
 
-    return c.json({ user, demoSeeded, sessionToken: token }, 201);
+    return c.json(
+      {
+        user,
+        tenant: { id: newTenantId, slug: tenantSlug, name: companyName },
+        demoSeeded,
+        sessionToken: token,
+      },
+      201
+    );
   });
 
   app.post('/demo/seed', requireAuth, requirePinChanged(), requireRole(['ADMIN']), async (c) => {
@@ -542,10 +631,11 @@ export function createApp() {
       return c.json({ error: 'Preview demo seeding is disabled in this environment.' }, 403);
     }
     const actor = c.get('user')!;
-    const counts = await seedPreviewDemoData(c.env.DB, actor.id);
+    const counts = await seedPreviewDemoData(c.env.DB, actor.id, actor.tenant_id);
 
     if (counts.vehiclesAdded > 0 || counts.driversAdded > 0 || counts.tripsAdded > 0) {
       await recordAudit(c.env.DB, {
+        tenantId: actor.tenant_id,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -602,12 +692,17 @@ export function createApp() {
     }
 
     const userRow = await c.env.DB.prepare(
-      'SELECT id, username, full_name, role, pin_hash, active, must_change_pin, created_at FROM users WHERE username = ?'
+      `SELECT u.id, u.tenant_id, u.username, u.full_name, u.role, u.pin_hash, u.active, u.must_change_pin, u.driver_id, u.created_at,
+              t.active AS tenant_active
+       FROM users u
+       JOIN tenants t ON t.id = u.tenant_id
+       WHERE u.username = ?`
     )
       .bind(username)
       .first<Record<string, unknown>>();
 
     const validPin = userRow ? await verifyPin(pin, String(userRow.pin_hash)) : false;
+    const rowTenantId = userRow?.tenant_id !== undefined && userRow?.tenant_id !== null ? Number(userRow.tenant_id) : 1;
 
     if (!userRow || !validPin) {
       const windowExpired =
@@ -632,6 +727,7 @@ export function createApp() {
         .run();
 
       await recordAudit(c.env.DB, {
+        tenantId: rowTenantId,
         userId: userRow ? Number(userRow.id) : null,
         username,
         userRole: userRow ? String(userRow.role) : 'UNKNOWN',
@@ -652,11 +748,12 @@ export function createApp() {
             title: `Login locked for "${username}"`,
             body: `Account "${username}" was temporarily locked after ${MAX_LOGIN_ATTEMPTS} failed sign-in attempts from ${ip}.`,
           },
-          { env: c.env }
+          { env: c.env, tenantId: rowTenantId }
         );
         await reportSecurityIncident(
           c.env.DB,
           {
+            tenantId: rowTenantId,
             category: 'AUTH_BRUTE_FORCE',
             title: `Repeated failed logins on "${username}"`,
             body: `Account "${username}" hit ${MAX_LOGIN_ATTEMPTS} failed login attempts from ${ip} and is locked for ${LOCKOUT_MINUTES} minutes.`,
@@ -683,7 +780,7 @@ export function createApp() {
       );
     }
 
-    if (Number(userRow.active) !== 1) {
+    if (Number(userRow.active) !== 1 || Number(userRow.tenant_active) !== 1) {
       return c.json(
         { error: 'This account has been disabled. Contact your Administrator.' },
         403
@@ -695,7 +792,7 @@ export function createApp() {
 
     const user = mapUserRow(userRow);
     const token = await signSession(
-      { id: user.id, username: user.username, role: user.role },
+      { id: user.id, tenant_id: user.tenant_id, username: user.username, role: user.role },
       getSessionSecret(c.env)
     );
 
@@ -705,6 +802,7 @@ export function createApp() {
     });
 
     await recordAudit(c.env.DB, {
+      tenantId: user.tenant_id,
       userId: user.id,
       username: user.username,
       userRole: user.role,
@@ -725,6 +823,7 @@ export function createApp() {
 
     if (payload) {
       await recordAudit(c.env.DB, {
+        tenantId: payload.tid ?? 1,
         userId: payload.uid,
         username: payload.username,
         userRole: payload.role,
@@ -746,12 +845,21 @@ export function createApp() {
       return c.json({ authenticated: false, user: null });
     }
     const row = await c.env.DB.prepare(
-      'SELECT id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ?'
+      `SELECT u.id, u.tenant_id, u.username, u.full_name, u.role, u.active, u.must_change_pin, u.driver_id, u.created_at,
+              t.active AS tenant_active
+       FROM users u
+       JOIN tenants t ON t.id = u.tenant_id
+       WHERE u.id = ?`
     )
       .bind(payload.uid)
       .first<Record<string, unknown>>();
 
-    if (!row || Number(row.active) !== 1) {
+    if (
+      !row ||
+      Number(row.active) !== 1 ||
+      Number(row.tenant_active) !== 1 ||
+      (payload.tid !== undefined && Number(row.tenant_id) !== payload.tid)
+    ) {
       deleteCookie(c, SESSION_COOKIE, getSessionCookieOptions(c));
       return c.json({ authenticated: false, user: null });
     }
@@ -786,8 +894,8 @@ export function createApp() {
       return c.json({ error: 'Choose a new PIN that is different from your current one.' }, 400);
     }
 
-    const row = await c.env.DB.prepare('SELECT pin_hash FROM users WHERE id = ?')
-      .bind(user.id)
+    const row = await c.env.DB.prepare('SELECT pin_hash FROM users WHERE id = ? AND tenant_id = ?')
+      .bind(user.id, user.tenant_id)
       .first<{ pin_hash: string }>();
 
     if (!row || !(await verifyPin(currentPin, row.pin_hash))) {
@@ -796,12 +904,13 @@ export function createApp() {
 
     const nextHash = await hashPin(newPin);
     await c.env.DB.prepare(
-      'UPDATE users SET pin_hash = ?, must_change_pin = 0, temp_pin_enc = NULL WHERE id = ?'
+      'UPDATE users SET pin_hash = ?, must_change_pin = 0, temp_pin_enc = NULL WHERE id = ? AND tenant_id = ?'
     )
-      .bind(nextHash, user.id)
+      .bind(nextHash, user.id, user.tenant_id)
       .run();
 
     await recordAudit(c.env.DB, {
+      tenantId: user.tenant_id,
       userId: user.id,
       username: user.username,
       userRole: user.role,
@@ -814,14 +923,14 @@ export function createApp() {
     });
 
     const updatedRow = await c.env.DB.prepare(
-      'SELECT id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ?'
+      'SELECT id, tenant_id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ? AND tenant_id = ?'
     )
-      .bind(user.id)
+      .bind(user.id, user.tenant_id)
       .first<Record<string, unknown>>();
 
     const updatedUser = mapUserRow(updatedRow!);
     const refreshedToken = await signSession(
-      { id: updatedUser.id, username: updatedUser.username, role: updatedUser.role },
+      { id: updatedUser.id, tenant_id: updatedUser.tenant_id, username: updatedUser.username, role: updatedUser.role },
       getSessionSecret(c.env)
     );
     setCookie(c, SESSION_COOKIE, refreshedToken, {
@@ -834,7 +943,8 @@ export function createApp() {
 
   // ---------------- SETTINGS ----------------
   app.get('/settings', requireAuth, requirePinChanged(), async (c) => {
-    const settings = await getAllSettings(c.env.DB);
+    const actor = c.get('user')!;
+    const settings = await getAllSettings(c.env.DB, actor.tenant_id);
     return c.json({ settings });
   });
 
@@ -847,7 +957,7 @@ export function createApp() {
       return c.json({ error: 'Invalid settings payload.' }, 400);
     }
 
-    const oldSettings = await getAllSettings(c.env.DB);
+    const oldSettings = await getAllSettings(c.env.DB, user.tenant_id);
     const allowedKeys = Object.keys(DEFAULT_SETTINGS) as (keyof AppSettings)[];
     const numericPositiveKeys: (keyof AppSettings)[] = [
       'economy_tank_litres',
@@ -891,10 +1001,10 @@ export function createApp() {
 
     for (const [key, value] of Object.entries(updates)) {
       await c.env.DB.prepare(
-        `INSERT INTO settings (key, value) VALUES (?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+        `INSERT INTO settings (tenant_id, key, value) VALUES (?, ?, ?)
+         ON CONFLICT(tenant_id, key) DO UPDATE SET value = excluded.value`
       )
-        .bind(key, value)
+        .bind(user.tenant_id, key, value)
         .run();
     }
 
@@ -902,21 +1012,22 @@ export function createApp() {
       const nextName = updates.company_name ?? oldSettings.company_name;
       const nextLogo = updates.company_logo ?? oldSettings.company_logo ?? '';
       await c.env.DB.prepare(
-        `UPDATE tenants SET name = ?, logo_data_url = ? WHERE id = 1`
+        `UPDATE tenants SET name = ?, logo_data_url = ? WHERE id = ?`
       )
-        .bind(nextName, nextLogo)
+        .bind(nextName, nextLogo, user.tenant_id)
         .run();
     }
 
-    const newSettings = await getAllSettings(c.env.DB);
+    const newSettings = await getAllSettings(c.env.DB, user.tenant_id);
 
     await recordAudit(c.env.DB, {
+      tenantId: user.tenant_id,
       userId: user.id,
       username: user.username,
       userRole: user.role,
       action: 'SETTINGS_UPDATED',
       entity: 'settings',
-      entityId: 'global',
+      entityId: `tenant:${user.tenant_id}`,
       oldValue: {
         ...oldSettings,
         company_logo: oldSettings.company_logo ? '[image]' : '',
@@ -934,24 +1045,26 @@ export function createApp() {
 
   // ---------------- USERS (ADMIN, SUPERVISOR, FLEET MANAGER) ----------------
   app.get('/users', requireAuth, requirePinChanged(), requireRole(['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER']), async (c) => {
+    const actor = c.get('user')!;
     const q = (c.req.query('q') || '').trim().toLowerCase();
     const page = Math.max(1, Number(c.req.query('page') || 1));
     const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') || 25)));
     const offset = (page - 1) * limit;
 
-    let whereSql = '';
-    const params: unknown[] = [];
+    const clauses = ['tenant_id = ?'];
+    const params: unknown[] = [actor.tenant_id];
     if (q) {
-      whereSql = 'WHERE LOWER(username) LIKE ? OR LOWER(full_name) LIKE ?';
+      clauses.push('(LOWER(username) LIKE ? OR LOWER(full_name) LIKE ?)');
       params.push(`%${q}%`, `%${q}%`);
     }
+    const whereSql = `WHERE ${clauses.join(' AND ')}`;
 
     const countRow = await c.env.DB.prepare(`SELECT COUNT(*) as total FROM users ${whereSql}`)
       .bind(...params)
       .first<{ total: number }>();
 
     const { results } = await c.env.DB.prepare(
-      `SELECT id, username, full_name, role, active, must_change_pin, driver_id, created_at
+      `SELECT id, tenant_id, username, full_name, role, active, must_change_pin, driver_id, created_at
        FROM users ${whereSql}
        ORDER BY active DESC, full_name ASC
        LIMIT ? OFFSET ?`
@@ -1005,8 +1118,10 @@ export function createApp() {
     }
 
     if (driverId !== null) {
-      const driverRow = await c.env.DB.prepare('SELECT id, user_id, full_name FROM drivers WHERE id = ?')
-        .bind(driverId)
+      const driverRow = await c.env.DB.prepare(
+        'SELECT id, user_id, full_name FROM drivers WHERE id = ? AND tenant_id = ?'
+      )
+        .bind(driverId, actor.tenant_id)
         .first<{ id: number; user_id: number | null; full_name: string }>();
       if (!driverRow) {
         return c.json({ error: 'Linked driver record not found in directory.' }, 404);
@@ -1027,10 +1142,10 @@ export function createApp() {
     const tempPinEnc = await encryptTempSecret(pin, getSessionSecret(c.env));
     const insertUser = async () =>
       c.env.DB.prepare(
-        `INSERT INTO users (username, full_name, role, pin_hash, active, must_change_pin, driver_id, temp_pin_enc)
-         VALUES (?, ?, ?, ?, 1, 1, ?, ?)`
+        `INSERT INTO users (tenant_id, username, full_name, role, pin_hash, active, must_change_pin, driver_id, temp_pin_enc)
+         VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?)`
       )
-        .bind(username, fullName, role, pinHash, driverId, tempPinEnc)
+        .bind(actor.tenant_id, username, fullName, role, pinHash, driverId, tempPinEnc)
         .run();
 
     let res;
@@ -1053,8 +1168,8 @@ export function createApp() {
     const newId = res.meta.last_row_id;
 
     if (driverId !== null) {
-      await c.env.DB.prepare('UPDATE drivers SET user_id = ? WHERE id = ?')
-        .bind(newId, driverId)
+      await c.env.DB.prepare('UPDATE drivers SET user_id = ? WHERE id = ? AND tenant_id = ?')
+        .bind(newId, driverId, actor.tenant_id)
         .run();
     }
 
@@ -1062,16 +1177,16 @@ export function createApp() {
     if (role === 'SUPERVISOR' || role === 'FLEET_MANAGER' || role === 'ADMIN') {
       try {
         const hasInApp = await c.env.DB.prepare(
-          `SELECT id FROM notification_recipients WHERE user_id = ? AND channel = 'IN_APP'`
+          `SELECT id FROM notification_recipients WHERE tenant_id = ? AND user_id = ? AND channel = 'IN_APP'`
         )
-          .bind(newId)
+          .bind(actor.tenant_id, newId)
           .first<{ id: number }>();
         if (!hasInApp) {
           await c.env.DB.prepare(
-            `INSERT INTO notification_recipients (user_id, channel, destination, active)
-             VALUES (?, 'IN_APP', '', 1)`
+            `INSERT INTO notification_recipients (tenant_id, user_id, channel, destination, active)
+             VALUES (?, ?, 'IN_APP', '', 1)`
           )
-            .bind(newId)
+            .bind(actor.tenant_id, newId)
             .run();
         }
       } catch (recErr) {
@@ -1080,14 +1195,15 @@ export function createApp() {
     }
 
     const createdRow = await c.env.DB.prepare(
-      'SELECT id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ?'
+      'SELECT id, tenant_id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ? AND tenant_id = ?'
     )
-      .bind(newId)
+      .bind(newId, actor.tenant_id)
       .first<Record<string, unknown>>();
 
     const created = mapUserRow(createdRow!);
 
     await recordAudit(c.env.DB, {
+      tenantId: actor.tenant_id,
       userId: actor.id,
       username: actor.username,
       userRole: actor.role,
@@ -1115,9 +1231,9 @@ export function createApp() {
     }
 
     const existingRow = await c.env.DB.prepare(
-      'SELECT id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ?'
+      'SELECT id, tenant_id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ? AND tenant_id = ?'
     )
-      .bind(targetId)
+      .bind(targetId, actor.tenant_id)
       .first<Record<string, unknown>>();
 
     if (!existingRow) {
@@ -1144,12 +1260,12 @@ export function createApp() {
       return c.json({ error: 'Invalid role selected.' }, 400);
     }
 
-    // Prevent removing the last active Admin
+    // Prevent removing the last active Admin in this tenant
     if (oldUser.role === 'ADMIN' && (nextRole !== 'ADMIN' || !nextActive)) {
       const adminCountRow = await c.env.DB.prepare(
-        `SELECT COUNT(*) as cnt FROM users WHERE role = 'ADMIN' AND active = 1 AND id != ?`
+        `SELECT COUNT(*) as cnt FROM users WHERE tenant_id = ? AND role = 'ADMIN' AND active = 1 AND id != ?`
       )
-        .bind(targetId)
+        .bind(actor.tenant_id, targetId)
         .first<{ cnt: number }>();
 
       if ((adminCountRow?.cnt ?? 0) === 0) {
@@ -1169,13 +1285,13 @@ export function createApp() {
         const newHash = await hashPin(resetPin);
         const tempPinEnc = await encryptTempSecret(resetPin, getSessionSecret(c.env));
         await c.env.DB.prepare(
-          `UPDATE users SET full_name = ?, role = ?, active = ?, pin_hash = ?, must_change_pin = 1, temp_pin_enc = ? WHERE id = ?`
+          `UPDATE users SET full_name = ?, role = ?, active = ?, pin_hash = ?, must_change_pin = 1, temp_pin_enc = ? WHERE id = ? AND tenant_id = ?`
         )
-          .bind(nextFullName, nextRole, nextActive ? 1 : 0, newHash, tempPinEnc, targetId)
+          .bind(nextFullName, nextRole, nextActive ? 1 : 0, newHash, tempPinEnc, targetId, actor.tenant_id)
           .run();
       } else {
-        await c.env.DB.prepare(`UPDATE users SET full_name = ?, role = ?, active = ? WHERE id = ?`)
-          .bind(nextFullName, nextRole, nextActive ? 1 : 0, targetId)
+        await c.env.DB.prepare(`UPDATE users SET full_name = ?, role = ?, active = ? WHERE id = ? AND tenant_id = ?`)
+          .bind(nextFullName, nextRole, nextActive ? 1 : 0, targetId, actor.tenant_id)
           .run();
       }
       return { invalidPin: false as const };
@@ -1209,16 +1325,16 @@ export function createApp() {
     ) {
       try {
         const hasInApp = await c.env.DB.prepare(
-          `SELECT id FROM notification_recipients WHERE user_id = ? AND channel = 'IN_APP'`
+          `SELECT id FROM notification_recipients WHERE tenant_id = ? AND user_id = ? AND channel = 'IN_APP'`
         )
-          .bind(targetId)
+          .bind(actor.tenant_id, targetId)
           .first<{ id: number }>();
         if (!hasInApp) {
           await c.env.DB.prepare(
-            `INSERT INTO notification_recipients (user_id, channel, destination, active)
-             VALUES (?, 'IN_APP', '', 1)`
+            `INSERT INTO notification_recipients (tenant_id, user_id, channel, destination, active)
+             VALUES (?, ?, 'IN_APP', '', 1)`
           )
-            .bind(targetId)
+            .bind(actor.tenant_id, targetId)
             .run();
         }
       } catch (recErr) {
@@ -1227,13 +1343,14 @@ export function createApp() {
     }
 
     const updatedRow = await c.env.DB.prepare(
-      'SELECT id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ?'
+      'SELECT id, tenant_id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ? AND tenant_id = ?'
     )
-      .bind(targetId)
+      .bind(targetId, actor.tenant_id)
       .first<Record<string, unknown>>();
     const updatedUser = mapUserRow(updatedRow!);
 
     await recordAudit(c.env.DB, {
+      tenantId: actor.tenant_id,
       userId: actor.id,
       username: actor.username,
       userRole: actor.role,
@@ -1270,9 +1387,9 @@ export function createApp() {
       }
 
       const existingRow = await c.env.DB.prepare(
-        'SELECT id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ?'
+        'SELECT id, tenant_id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ? AND tenant_id = ?'
       )
-        .bind(targetId)
+        .bind(targetId, actor.tenant_id)
         .first<Record<string, unknown>>();
       if (!existingRow) {
         return c.json({ error: 'User account not found.' }, 404);
@@ -1281,9 +1398,9 @@ export function createApp() {
 
       if (oldUser.role === 'ADMIN' && oldUser.active) {
         const adminCountRow = await c.env.DB.prepare(
-          `SELECT COUNT(*) as cnt FROM users WHERE role = 'ADMIN' AND active = 1 AND id != ?`
+          `SELECT COUNT(*) as cnt FROM users WHERE tenant_id = ? AND role = 'ADMIN' AND active = 1 AND id != ?`
         )
-          .bind(targetId)
+          .bind(actor.tenant_id, targetId)
           .first<{ cnt: number }>();
         if ((adminCountRow?.cnt ?? 0) === 0) {
           return c.json({ error: 'You cannot delete the last active Administrator.' }, 400);
@@ -1297,14 +1414,14 @@ export function createApp() {
         c.env.DB.prepare('SELECT COUNT(*) as cnt FROM trip_in WHERE recorded_by = ?')
           .bind(targetId)
           .first<{ cnt: number }>(),
-        c.env.DB.prepare('SELECT COUNT(*) as cnt FROM corrections WHERE corrected_by = ?')
-          .bind(targetId)
+        c.env.DB.prepare('SELECT COUNT(*) as cnt FROM corrections WHERE corrected_by = ? AND tenant_id = ?')
+          .bind(targetId, actor.tenant_id)
           .first<{ cnt: number }>(),
-        c.env.DB.prepare('SELECT COUNT(*) as cnt FROM checklists WHERE created_by = ?')
-          .bind(targetId)
+        c.env.DB.prepare('SELECT COUNT(*) as cnt FROM checklists WHERE created_by = ? AND tenant_id = ?')
+          .bind(targetId, actor.tenant_id)
           .first<{ cnt: number }>(),
-        c.env.DB.prepare('SELECT COUNT(*) as cnt FROM subhire_receipts WHERE created_by = ?')
-          .bind(targetId)
+        c.env.DB.prepare('SELECT COUNT(*) as cnt FROM subhire_receipts WHERE created_by = ? AND tenant_id = ?')
+          .bind(targetId, actor.tenant_id)
           .first<{ cnt: number }>(),
       ]);
 
@@ -1318,54 +1435,57 @@ export function createApp() {
         );
       }
 
-      await c.env.DB.prepare('UPDATE audit_log SET user_id = NULL WHERE user_id = ?')
-        .bind(targetId)
+      await c.env.DB.prepare('UPDATE audit_log SET user_id = NULL WHERE user_id = ? AND tenant_id = ?')
+        .bind(targetId, actor.tenant_id)
         .run();
-      await c.env.DB.prepare('UPDATE drivers SET user_id = NULL WHERE user_id = ?')
-        .bind(targetId)
+      await c.env.DB.prepare('UPDATE drivers SET user_id = NULL WHERE user_id = ? AND tenant_id = ?')
+        .bind(targetId, actor.tenant_id)
         .run();
-      await c.env.DB.prepare('UPDATE drivers SET created_by = NULL WHERE created_by = ?')
-        .bind(targetId)
+      await c.env.DB.prepare('UPDATE drivers SET created_by = NULL WHERE created_by = ? AND tenant_id = ?')
+        .bind(targetId, actor.tenant_id)
         .run();
-      await c.env.DB.prepare('UPDATE checklists SET returned_by = NULL WHERE returned_by = ?')
-        .bind(targetId)
+      await c.env.DB.prepare('UPDATE checklists SET returned_by = NULL WHERE returned_by = ? AND tenant_id = ?')
+        .bind(targetId, actor.tenant_id)
         .run();
-      await c.env.DB.prepare('UPDATE checklists SET deleted_by = NULL WHERE deleted_by = ?')
-        .bind(targetId)
-        .run();
-      await c.env.DB.prepare(
-        'UPDATE vehicle_maintenance_logs SET created_by = NULL WHERE created_by = ?'
-      )
-        .bind(targetId)
-        .run();
-      await c.env.DB.prepare('UPDATE garage_visits SET requested_by = NULL WHERE requested_by = ?')
-        .bind(targetId)
-        .run();
-      await c.env.DB.prepare('UPDATE garage_visits SET approved_by = NULL WHERE approved_by = ?')
-        .bind(targetId)
+      await c.env.DB.prepare('UPDATE checklists SET deleted_by = NULL WHERE deleted_by = ? AND tenant_id = ?')
+        .bind(targetId, actor.tenant_id)
         .run();
       await c.env.DB.prepare(
-        'UPDATE parts_purchase_requests SET requested_by = NULL WHERE requested_by = ?'
+        'UPDATE vehicle_maintenance_logs SET created_by = NULL WHERE created_by = ? AND tenant_id = ?'
       )
-        .bind(targetId)
+        .bind(targetId, actor.tenant_id)
+        .run();
+      await c.env.DB.prepare('UPDATE garage_visits SET requested_by = NULL WHERE requested_by = ? AND tenant_id = ?')
+        .bind(targetId, actor.tenant_id)
+        .run();
+      await c.env.DB.prepare('UPDATE garage_visits SET approved_by = NULL WHERE approved_by = ? AND tenant_id = ?')
+        .bind(targetId, actor.tenant_id)
         .run();
       await c.env.DB.prepare(
-        'UPDATE parts_purchase_requests SET authorized_by = NULL WHERE authorized_by = ?'
+        'UPDATE parts_purchase_requests SET requested_by = NULL WHERE requested_by = ? AND tenant_id = ?'
       )
-        .bind(targetId)
+        .bind(targetId, actor.tenant_id)
         .run();
-      await c.env.DB.prepare('UPDATE subhire_receipts SET released_by = NULL WHERE released_by = ?')
-        .bind(targetId)
+      await c.env.DB.prepare(
+        'UPDATE parts_purchase_requests SET authorized_by = NULL WHERE authorized_by = ? AND tenant_id = ?'
+      )
+        .bind(targetId, actor.tenant_id)
         .run();
-      await c.env.DB.prepare('DELETE FROM notification_recipients WHERE user_id = ?')
-        .bind(targetId)
+      await c.env.DB.prepare('UPDATE subhire_receipts SET released_by = NULL WHERE released_by = ? AND tenant_id = ?')
+        .bind(targetId, actor.tenant_id)
         .run();
-      await c.env.DB.prepare('DELETE FROM notifications WHERE recipient_user_id = ?')
-        .bind(targetId)
+      await c.env.DB.prepare('DELETE FROM notification_recipients WHERE user_id = ? AND tenant_id = ?')
+        .bind(targetId, actor.tenant_id)
         .run();
-      await c.env.DB.prepare('DELETE FROM users WHERE id = ?').bind(targetId).run();
+      await c.env.DB.prepare('DELETE FROM notifications WHERE recipient_user_id = ? AND tenant_id = ?')
+        .bind(targetId, actor.tenant_id)
+        .run();
+      await c.env.DB.prepare('DELETE FROM users WHERE id = ? AND tenant_id = ?')
+        .bind(targetId, actor.tenant_id)
+        .run();
 
       await recordAudit(c.env.DB, {
+        tenantId: actor.tenant_id,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -1393,6 +1513,7 @@ export function createApp() {
     requirePinChanged(),
     requireRole(['SUPERVISOR', 'ADMIN']),
     async (c) => {
+      const actor = c.get('user')!;
       const q = (c.req.query('q') || '').trim().toLowerCase();
       const action = (c.req.query('action') || '').trim();
       const entity = (c.req.query('entity') || '').trim();
@@ -1400,8 +1521,8 @@ export function createApp() {
       const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') || 25)));
       const offset = (page - 1) * limit;
 
-      const clauses: string[] = [];
-      const params: unknown[] = [];
+      const clauses: string[] = ['tenant_id = ?'];
+      const params: unknown[] = [actor.tenant_id];
 
       if (q) {
         clauses.push(
@@ -1419,7 +1540,7 @@ export function createApp() {
         params.push(entity);
       }
 
-      const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const whereSql = `WHERE ${clauses.join(' AND ')}`;
 
       const countRow = await c.env.DB.prepare(`SELECT COUNT(*) as total FROM audit_log ${whereSql}`)
         .bind(...params)
@@ -1450,9 +1571,10 @@ export function createApp() {
     requireRole(['SUPERVISOR', 'ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
-      const result = await verifyAuditChain(c.env.DB);
+      const result = await verifyAuditChain(c.env.DB, actor.tenant_id);
 
       await recordAudit(c.env.DB, {
+        tenantId: actor.tenant_id,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -1468,6 +1590,7 @@ export function createApp() {
         await reportSecurityIncident(
           c.env.DB,
           {
+            tenantId: actor.tenant_id,
             category: 'AUDIT_TAMPER',
             title: 'Audit trail integrity warning',
             body: result.reason || 'Audit chain verification failed.',

@@ -19,7 +19,13 @@ import {
   Zap,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import { CACHE_KEYS, ONLINE_RECONNECTED_EVENT, readCachedEntry, type CachedVehiclesPayload } from '../lib/offlineCache';
+import {
+  CACHE_KEYS,
+  ONLINE_RECONNECTED_EVENT,
+  getScopedStorageKey,
+  readCachedEntry,
+  type CachedVehiclesPayload,
+} from '../lib/offlineCache';
 import { OFFLINE_SYNCED_EVENT, enqueueOfflineEntry, isLikelyNetworkError } from '../lib/offlineQueue';
 import {
   VEHICLE_CONDITIONS,
@@ -88,8 +94,6 @@ interface SubhireDraft {
   notes: string;
 }
 
-const DRAFT_KEY = 'fleet_secure_draft_subhire_receive';
-
 const RECEIVE_CONDITIONS = VEHICLE_CONDITIONS.filter(
   (c) => c !== 'Accident' && c !== 'Grounded'
 );
@@ -103,6 +107,7 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
   onSaved,
   onQueued,
 }) => {
+  const draftKey = getScopedStorageKey('draft_subhire_receive');
   const canMaintain = user.role === 'FLEET_MANAGER' || user.role === 'ADMIN';
   const [initialVehiclesCache] = useState(() =>
     readCachedEntry<CachedVehiclesPayload>(CACHE_KEYS.vehiclesAll)
@@ -150,7 +155,7 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
   // Restore local draft on mount
   useEffect(() => {
     try {
-      const raw = localStorage.getItem(DRAFT_KEY);
+      const raw = localStorage.getItem(draftKey);
       if (raw) {
         const d = JSON.parse(raw) as Partial<SubhireDraft>;
         if (d.subhirerName !== undefined) setSubhirerName(d.subhirerName);
@@ -177,7 +182,7 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
     } catch {
       // Ignore draft parse errors
     }
-  }, []);
+  }, [draftKey]);
 
   // Consume newly returned Owner checklist when coming back from ChecklistsView
   useEffect(() => {
@@ -247,7 +252,7 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
       notes,
     };
     try {
-      localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+      localStorage.setItem(draftKey, JSON.stringify(draft));
     } catch {
       // Ignore storage quota errors
     }
@@ -547,7 +552,7 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
     try {
       const res = await api.createSubhire(payload);
       try {
-        localStorage.removeItem(DRAFT_KEY);
+        localStorage.removeItem(draftKey);
       } catch {
         // Ignore
       }
@@ -565,7 +570,7 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
           payload,
         });
         try {
-          localStorage.removeItem(DRAFT_KEY);
+          localStorage.removeItem(draftKey);
         } catch {
           // Ignore
         }

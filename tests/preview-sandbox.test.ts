@@ -47,11 +47,13 @@ test('Preview signup status and endpoints are disabled unless ALLOW_PREVIEW_SIGN
   const statusDisabledData = (await statusDisabled.json()) as { previewSignupEnabled: boolean };
   assert.equal(statusDisabledData.previewSignupEnabled, false);
 
-  const blockedSignup = await app.fetch(
+  // Multi-tenant Admin Sign Up works with company_name, while demo seeding stays disabled (demoSeeded === null)
+  const vendorSignup = await app.fetch(
     new Request('http://localhost/api/auth/signup-admin', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        company_name: 'Comfort Logistics Ltd',
         full_name: 'Comfort Tester',
         username: 'comfort.admin',
         pin: '4321',
@@ -60,7 +62,25 @@ test('Preview signup status and endpoints are disabled unless ALLOW_PREVIEW_SIGN
     }),
     disabledEnv
   );
-  assert.equal(blockedSignup.status, 403);
+  assert.equal(vendorSignup.status, 201);
+  const vendorBody = (await vendorSignup.json()) as {
+    demoSeeded: unknown;
+    tenant: { id: number; name: string };
+  };
+  assert.equal(vendorBody.demoSeeded, null);
+  assert.ok(vendorBody.tenant.id > 1);
+  assert.equal(vendorBody.tenant.name, 'Comfort Logistics Ltd');
+
+  // Demo seed endpoint remains strictly disabled unless ALLOW_PREVIEW_SIGNUP=true
+  const vendorCookie = (vendorSignup.headers.get('set-cookie') || '').split(';')[0];
+  const blockedSeed = await app.fetch(
+    new Request('http://localhost/api/demo/seed', {
+      method: 'POST',
+      headers: { Cookie: vendorCookie },
+    }),
+    disabledEnv
+  );
+  assert.equal(blockedSeed.status, 403);
 });
 
 test('Preview admin self-signup creates active ADMIN, seeds demo data, sets cookie, and maintains audit chain', async () => {
@@ -77,6 +97,7 @@ test('Preview admin self-signup creates active ADMIN, seeds demo data, sets cook
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        company_name: 'Comfort Preview Fleet',
         full_name: 'Comfort Preview Admin',
         username: 'comfort.tester',
         pin: '4321',
@@ -93,11 +114,13 @@ test('Preview admin self-signup creates active ADMIN, seeds demo data, sets cook
 
   const signupBody = (await signupRes.json()) as {
     user: { id: number; username: string; full_name: string; role: string; must_change_pin: boolean };
+    tenant: { id: number; slug: string; name: string };
     demoSeeded: { vehiclesAdded: number; driversAdded: number; tripsAdded: number } | null;
   };
   assert.equal(signupBody.user.username, 'comfort.tester');
   assert.equal(signupBody.user.role, 'ADMIN');
   assert.equal(signupBody.user.must_change_pin, false);
+  assert.ok(signupBody.tenant.id > 1);
   assert.ok(signupBody.demoSeeded);
   assert.ok(signupBody.demoSeeded.vehiclesAdded >= 5);
   assert.ok(signupBody.demoSeeded.driversAdded >= 5);
@@ -118,6 +141,7 @@ test('Preview admin self-signup creates active ADMIN, seeds demo data, sets cook
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        company_name: 'Another Company',
         full_name: 'Duplicate User',
         username: 'comfort.tester',
         pin: '9999',
@@ -127,8 +151,8 @@ test('Preview admin self-signup creates active ADMIN, seeds demo data, sets cook
   );
   assert.equal(dupRes.status, 409);
 
-  // Hash-chained audit log stays completely valid
-  const auditVerify = await verifyAuditChain(db);
+  // Hash-chained audit log stays completely valid on the new tenant's chain
+  const auditVerify = await verifyAuditChain(db, signupBody.tenant.id);
   assert.equal(auditVerify.ok, true);
   assert.ok(auditVerify.totalRows >= 2);
 });
@@ -143,6 +167,7 @@ test('POST /api/demo/seed requires ADMIN and ALLOW_PREVIEW_SIGNUP=true, and seed
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        company_name: 'Yard Owner Fleet',
         full_name: 'Yard Owner',
         username: 'yard.owner',
         pin: '5678',
@@ -255,6 +280,7 @@ test('Reverse proxy with X-Forwarded-Host and HTTPS allows preview signup/login 
         Origin: proxyOrigin,
       },
       body: JSON.stringify({
+        company_name: 'Proxy Fleet Co',
         full_name: 'Proxy Admin',
         username: 'proxy.admin',
         pin: '4321',

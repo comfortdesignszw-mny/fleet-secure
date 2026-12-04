@@ -16,6 +16,7 @@ import { api, ApiError } from '../lib/api';
 import {
   CACHE_KEYS,
   ONLINE_RECONNECTED_EVENT,
+  getScopedStorageKey,
   readCachedEntry,
   writeCachedEntry,
   type CachedTripsPayload,
@@ -40,8 +41,6 @@ interface TripsViewProps {
   onOpenVehicle?: (vehicleId: number) => void;
 }
 
-const LEGACY_CACHE_KEY = 'fleet_secure_cache_trips';
-
 function toHarareDateOnly(isoString: string): string {
   const dt = new Date(isoString);
   if (Number.isNaN(dt.getTime())) return isoString.slice(0, 10);
@@ -63,7 +62,7 @@ function readInitialTripsState(): { items: TripSummary[]; total: number; hydrate
     };
   }
   try {
-    const legacy = localStorage.getItem(LEGACY_CACHE_KEY);
+    const legacy = localStorage.getItem(getScopedStorageKey('cache_trips'));
     if (legacy) {
       const parsed = JSON.parse(legacy) as TripSummary[];
       return {
@@ -182,7 +181,7 @@ export const TripsView: React.FC<TripsViewProps> = ({
         });
       }
       try {
-        localStorage.setItem(LEGACY_CACHE_KEY, JSON.stringify(res.items));
+        localStorage.setItem(getScopedStorageKey('cache_trips'), JSON.stringify(res.items));
       } catch {
         // Ignore
       }
@@ -191,7 +190,7 @@ export const TripsView: React.FC<TripsViewProps> = ({
         let rawList: TripSummary[] | null = cachedV2?.data.items ?? null;
         if (!rawList) {
           try {
-            const legacy = localStorage.getItem(LEGACY_CACHE_KEY);
+            const legacy = localStorage.getItem(getScopedStorageKey('cache_trips'));
             if (legacy) rawList = JSON.parse(legacy) as TripSummary[];
           } catch {
             // Ignore

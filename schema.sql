@@ -58,16 +58,13 @@ CREATE TABLE IF NOT EXISTS drivers (
 
 CREATE INDEX IF NOT EXISTS idx_drivers_active ON drivers(active);
 CREATE INDEX IF NOT EXISTS idx_drivers_licence_expiry ON drivers(licence_expiry);
--- idx_drivers_tenant & idx_drivers_user_id are created in ensureInitialSeed after additive ALTER TABLE migration
-CREATE UNIQUE INDEX IF NOT EXISTS idx_drivers_licence_unique
-  ON drivers(UPPER(licence_number))
-  WHERE licence_number IS NOT NULL AND licence_number != '';
+-- idx_drivers_tenant, idx_drivers_user_id, and idx_drivers_tenant_licence_unique are created in ensureInitialSeed after additive ALTER TABLE migration
 
 -- 3. Vehicles Directory
 CREATE TABLE IF NOT EXISTS vehicles (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
-  reg_number TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  reg_number TEXT NOT NULL COLLATE NOCASE,
   vehicle_type TEXT NOT NULL,
   vehicle_class TEXT NOT NULL CHECK (vehicle_class IN ('ECONOMY', 'HEAVY')),
   make_model TEXT NOT NULL,
@@ -87,7 +84,7 @@ CREATE TABLE IF NOT EXISTS vehicles (
 
 CREATE INDEX IF NOT EXISTS idx_vehicles_active ON vehicles(active);
 CREATE INDEX IF NOT EXISTS idx_vehicles_condition ON vehicles(condition);
--- idx_vehicles_tenant is created in ensureInitialSeed after additive ALTER TABLE migration
+-- idx_vehicles_tenant and idx_vehicles_tenant_reg are created in ensureInitialSeed after additive ALTER TABLE migration
 
 -- 4. Trips (Immutable header created on OUT, status transitions OPEN -> CLOSED on IN)
 CREATE TABLE IF NOT EXISTS trips (
@@ -154,6 +151,7 @@ CREATE TABLE IF NOT EXISTS trip_in (
 -- 7. Corrections (Append-only supervisor/admin adjustment records; originals stay intact)
 CREATE TABLE IF NOT EXISTS corrections (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
   target_table TEXT NOT NULL CHECK (target_table IN ('trips', 'trip_out', 'trip_in')),
   target_id INTEGER NOT NULL,
   field_changes TEXT NOT NULL,
@@ -190,14 +188,16 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_user ON audit_log(user_id);
 
 -- 9. System Settings
 CREATE TABLE IF NOT EXISTS settings (
-  key TEXT PRIMARY KEY,
   tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
-  value TEXT NOT NULL
+  key TEXT NOT NULL,
+  value TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, key)
 );
 
 -- 10. Notification Recipients
 CREATE TABLE IF NOT EXISTS notification_recipients (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
   user_id INTEGER NOT NULL REFERENCES users(id),
   channel TEXT NOT NULL CHECK (channel IN ('IN_APP', 'EMAIL', 'WHATSAPP', 'PUSH')),
   destination TEXT NOT NULL DEFAULT '',
@@ -216,12 +216,13 @@ CREATE TABLE IF NOT EXISTS notifications (
   title TEXT NOT NULL,
   body TEXT NOT NULL,
   trip_id INTEGER REFERENCES trips(id),
+  subhire_id INTEGER REFERENCES subhire_receipts(id),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   read_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_notifications_recipient ON notifications(recipient_user_id, read_at, created_at);
--- idx_notifications_tenant is created in ensureInitialSeed after additive ALTER TABLE migration
+-- idx_notifications_tenant & idx_notifications_subhire are created in ensureInitialSeed after additive ALTER TABLE migration
 
 -- 12. Login & API Request Rate Limit Tracking (D1-backed across stateless workers)
 CREATE TABLE IF NOT EXISTS login_attempts (
@@ -241,6 +242,7 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 -- 13. Vehicle Mechanical & Service History Logs
 CREATE TABLE IF NOT EXISTS vehicle_maintenance_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
   vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
   record_type TEXT NOT NULL CHECK (record_type IN ('MECHANICAL', 'SERVICE')),
   service_date TEXT NOT NULL,
@@ -259,6 +261,7 @@ CREATE INDEX IF NOT EXISTS idx_maint_vehicle_date ON vehicle_maintenance_logs(ve
 -- 14. Garage Visits (Fleet Manager submits, Admin approves/rejects)
 CREATE TABLE IF NOT EXISTS garage_visits (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
   vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
   visit_date TEXT NOT NULL,
   workshop_name TEXT NOT NULL,
@@ -285,6 +288,7 @@ CREATE INDEX IF NOT EXISTS idx_garage_vehicle ON garage_visits(vehicle_id, appro
 -- 15. Parts & Service Kits Purchase Requests (Fleet Manager submits, Admin authorizes)
 CREATE TABLE IF NOT EXISTS parts_purchase_requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
   request_date TEXT NOT NULL,
   vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
   parts_required TEXT NOT NULL,
@@ -308,7 +312,8 @@ CREATE INDEX IF NOT EXISTS idx_parts_vehicle_status ON parts_purchase_requests(v
 -- 16. Checklist Item Templates (Seeded 25 paper slip rows + admin-customizable)
 CREATE TABLE IF NOT EXISTS checklist_item_templates (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  code TEXT NOT NULL UNIQUE,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  code TEXT NOT NULL,
   label TEXT NOT NULL,
   category TEXT NOT NULL DEFAULT 'Inspection',
   input_type TEXT NOT NULL CHECK (
@@ -328,7 +333,8 @@ CREATE TABLE IF NOT EXISTS checklist_item_templates (
   sort_order INTEGER NOT NULL DEFAULT 0,
   is_default INTEGER NOT NULL DEFAULT 1 CHECK (is_default IN (0, 1)),
   active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
-  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (tenant_id, code)
 );
 
 CREATE INDEX IF NOT EXISTS idx_chk_tpl_active_order ON checklist_item_templates(active, sort_order);

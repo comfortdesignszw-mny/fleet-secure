@@ -93,6 +93,94 @@ export interface CachedPayload<T> {
 }
 
 const CACHE_PREFIX = 'fleet_secure_cache_v2_';
+const ACTIVE_CACHE_SCOPE_KEY = 'fleet_secure_active_cache_scope';
+const CACHED_USER_FALLBACK_KEY = 'fleet_secure_cached_user';
+
+let activeCacheScope: string | null = null;
+
+export function computeCacheScope(
+  user: Pick<UserPublic, 'id' | 'tenant_id' | 'role'> | null
+): string {
+  if (!user) return 'anon';
+  return `t${user.tenant_id ?? 1}_u${user.id}_${user.role}`;
+}
+
+export function getActiveCacheScope(): string {
+  if (activeCacheScope) return activeCacheScope;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const storedScope = localStorage.getItem(ACTIVE_CACHE_SCOPE_KEY);
+      if (storedScope) {
+        activeCacheScope = storedScope;
+        return storedScope;
+      }
+      const rawUser = localStorage.getItem(CACHED_USER_FALLBACK_KEY);
+      if (rawUser) {
+        const parsed = JSON.parse(rawUser) as Partial<UserPublic>;
+        if (typeof parsed.id === 'number' && parsed.role) {
+          const derived = computeCacheScope({
+            id: parsed.id,
+            tenant_id: parsed.tenant_id,
+            role: parsed.role,
+          });
+          activeCacheScope = derived;
+          return derived;
+        }
+      }
+    }
+  } catch {
+    // Ignore storage read error
+  }
+  return 'anon';
+}
+
+export function setActiveCacheScope(
+  user: Pick<UserPublic, 'id' | 'tenant_id' | 'role'> | null
+): string {
+  const nextScope = computeCacheScope(user);
+  activeCacheScope = nextScope;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      if (user) {
+        localStorage.setItem(ACTIVE_CACHE_SCOPE_KEY, nextScope);
+      } else {
+        localStorage.removeItem(ACTIVE_CACHE_SCOPE_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage write error
+  }
+  return nextScope;
+}
+
+export function getScopedStorageKey(baseKey: string): string {
+  return `fleet_secure_${getActiveCacheScope()}_${baseKey}`;
+}
+
+export function clearTenantCachesAndDrafts(): void {
+  lastWarmStartedAt = 0;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (
+        k.startsWith('fleet_secure_cache_') ||
+        k.startsWith('fleet_secure_draft_') ||
+        /^fleet_secure_t\d+_/.test(k) ||
+        k.startsWith('fleet_secure_anon_')
+      ) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage cleanup error
+  }
+}
 
 export const CACHE_KEYS = {
   dashboardDefault: 'dashboard_default',
@@ -119,7 +207,8 @@ export const CACHE_KEYS = {
 export function readCachedEntry<T>(key: string): CachedPayload<T> | null {
   try {
     if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(`${CACHE_PREFIX}${key}`);
+    const scope = getActiveCacheScope();
+    const raw = localStorage.getItem(`${CACHE_PREFIX}${scope}_${key}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedPayload<T>;
     if (!parsed || typeof parsed !== 'object' || !('data' in parsed)) {
@@ -138,7 +227,8 @@ export function writeCachedEntry<T>(key: string, data: T): CachedPayload<T> {
   };
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(`${CACHE_PREFIX}${key}`, JSON.stringify(entry));
+      const scope = getActiveCacheScope();
+      localStorage.setItem(`${CACHE_PREFIX}${scope}_${key}`, JSON.stringify(entry));
     }
   } catch {
     // Ignore storage quota errors cleanly
@@ -291,7 +381,8 @@ export async function warmOfflineCaches(
           });
           try {
             const ongoing = res.items.filter((t) => t.status === 'OPEN');
-            localStorage.setItem('fleet_secure_cache_home_ongoing', JSON.stringify(ongoing));
+            writeCachedEntry<TripSummary[]>('home_ongoing', ongoing);
+            localStorage.setItem(getScopedStorageKey('cache_home_ongoing'), JSON.stringify(ongoing));
           } catch {
             // Ignore
           }

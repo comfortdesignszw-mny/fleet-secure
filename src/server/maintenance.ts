@@ -196,6 +196,7 @@ export function registerMaintenanceRoutes(
   // ---------------- OVERVIEW (ALL AUTHENTICATED ROLES; READ-ONLY FOR DRIVER/SUPERVISOR) ----------------
   app.get('/fleet-maintenance/overview', requireAuth, requirePinChanged(), async (c) => {
     const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     const vehicleIdParam = c.req.query('vehicle_id');
     const filterVehicleId = vehicleIdParam ? Number(vehicleIdParam) : null;
     if (vehicleIdParam && (!Number.isInteger(filterVehicleId) || (filterVehicleId ?? 0) <= 0)) {
@@ -203,33 +204,36 @@ export function registerMaintenanceRoutes(
     }
 
     if (actor.role === 'FLEET_MANAGER' || actor.role === 'ADMIN') {
-      await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env });
+      await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env, tenantId });
     }
 
-    const whereClause = filterVehicleId ? 'WHERE v.id = ?' : '';
-    const filterBind = filterVehicleId ? [filterVehicleId] : [];
+    const whereClause = filterVehicleId ? 'WHERE v.tenant_id = ? AND v.id = ?' : 'WHERE v.tenant_id = ?';
+    const filterBind = filterVehicleId ? [tenantId, filterVehicleId] : [tenantId];
 
     const [logsRes, garageRes, partsRes, vehiclesRes] = await Promise.all([
       c.env.DB.prepare(
-        `${LOG_SELECT_SQL} ${whereClause} ORDER BY l.service_date DESC, l.id DESC LIMIT 200`
+        `${LOG_SELECT_SQL} ${whereClause} AND l.tenant_id = ? ORDER BY l.service_date DESC, l.id DESC LIMIT 200`
       )
-        .bind(...filterBind)
+        .bind(...filterBind, tenantId)
         .all<Record<string, unknown>>(),
       c.env.DB.prepare(
-        `${GARAGE_SELECT_SQL} ${whereClause} ORDER BY g.visit_date DESC, g.id DESC LIMIT 200`
+        `${GARAGE_SELECT_SQL} ${whereClause} AND g.tenant_id = ? ORDER BY g.visit_date DESC, g.id DESC LIMIT 200`
       )
-        .bind(...filterBind)
+        .bind(...filterBind, tenantId)
         .all<Record<string, unknown>>(),
       c.env.DB.prepare(
-        `${PARTS_LIST_SELECT_SQL} ${whereClause} ORDER BY p.request_date DESC, p.id DESC LIMIT 200`
+        `${PARTS_LIST_SELECT_SQL} ${whereClause} AND p.tenant_id = ? ORDER BY p.request_date DESC, p.id DESC LIMIT 200`
       )
-        .bind(...filterBind)
+        .bind(...filterBind, tenantId)
         .all<Record<string, unknown>>(),
       c.env.DB.prepare(
         `SELECT id, reg_number, make_model, vehicle_type, condition, last_known_mileage, next_service_due_km, active
          FROM vehicles
+         WHERE tenant_id = ?
          ORDER BY active DESC, reg_number ASC`
-      ).all<Record<string, unknown>>(),
+      )
+        .bind(tenantId)
+        .all<Record<string, unknown>>(),
     ]);
 
     const maintenanceLogs = logsRes.results.map(mapMaintenanceLogRow);
@@ -312,6 +316,7 @@ export function registerMaintenanceRoutes(
     requireRole(['FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       let body: {
         vehicle_id?: number;
         record_type?: MaintenanceRecordType;
@@ -357,9 +362,9 @@ export function registerMaintenanceRoutes(
       if (!nextDueCheck.ok) return c.json({ error: nextDueCheck.error }, 400);
 
       const vehicleRow = await c.env.DB.prepare(
-        'SELECT id, reg_number, make_model, last_known_mileage, next_service_due_km FROM vehicles WHERE id = ?'
+        'SELECT id, reg_number, make_model, last_known_mileage, next_service_due_km FROM vehicles WHERE id = ? AND tenant_id = ?'
       )
-        .bind(vehicleId)
+        .bind(vehicleId, tenantId)
         .first<Record<string, unknown>>();
       if (!vehicleRow) {
         return c.json({ error: 'Vehicle not found.' }, 404);
@@ -367,10 +372,11 @@ export function registerMaintenanceRoutes(
 
       const res = await c.env.DB.prepare(
         `INSERT INTO vehicle_maintenance_logs
-           (vehicle_id, record_type, service_date, odometer_km, summary, details, workshop_name, cost, next_service_due_km, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           (tenant_id, vehicle_id, record_type, service_date, odometer_km, summary, details, workshop_name, cost, next_service_due_km, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
         .bind(
+          tenantId,
           vehicleId,
           recordType,
           serviceDate,
@@ -385,18 +391,19 @@ export function registerMaintenanceRoutes(
         .run();
 
       if (nextDueCheck.value !== null) {
-        await c.env.DB.prepare('UPDATE vehicles SET next_service_due_km = ? WHERE id = ?')
-          .bind(nextDueCheck.value, vehicleId)
+        await c.env.DB.prepare('UPDATE vehicles SET next_service_due_km = ? WHERE id = ? AND tenant_id = ?')
+          .bind(nextDueCheck.value, vehicleId, tenantId)
           .run();
       }
 
       const newId = res.meta.last_row_id;
-      const createdRow = await c.env.DB.prepare(`${LOG_SELECT_SQL} WHERE l.id = ?`)
-        .bind(newId)
+      const createdRow = await c.env.DB.prepare(`${LOG_SELECT_SQL} WHERE l.id = ? AND l.tenant_id = ?`)
+        .bind(newId, tenantId)
         .first<Record<string, unknown>>();
       const log = mapMaintenanceLogRow(createdRow!);
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -426,10 +433,10 @@ export function registerMaintenanceRoutes(
           title: `${log.record_type === 'SERVICE' ? 'Service' : 'Mechanical'} logged: ${log.reg_number}`,
           body: `${actor.full_name} recorded ${log.record_type.toLowerCase()} entry for ${log.reg_number} (${log.make_model}) at ${log.odometer_km.toLocaleString()} km: ${log.summary}.`,
         },
-        { env: c.env, roles: ['ADMIN', 'FLEET_MANAGER'] }
+        { env: c.env, roles: ['ADMIN', 'FLEET_MANAGER'], tenantId }
       );
 
-      await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env });
+      await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env, tenantId });
 
       return c.json({ log }, 201);
     }
@@ -443,6 +450,7 @@ export function registerMaintenanceRoutes(
     requireRole(['FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const vehicleId = Number(c.req.param('vehicleId'));
       if (!Number.isInteger(vehicleId) || vehicleId <= 0) {
         return c.json({ error: 'Invalid vehicle ID.' }, 400);
@@ -458,24 +466,25 @@ export function registerMaintenanceRoutes(
       const nextDueCheck = parseOptionalIntKm(body.next_service_due_km, 'Next service due (km)');
       if (!nextDueCheck.ok) return c.json({ error: nextDueCheck.error }, 400);
 
-      const existingRow = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ?`)
-        .bind(vehicleId)
+      const existingRow = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ? AND v.tenant_id = ?`)
+        .bind(vehicleId, tenantId)
         .first<Record<string, unknown>>();
       if (!existingRow) {
         return c.json({ error: 'Vehicle not found.' }, 404);
       }
       const oldVehicle = mapVehicleRow(existingRow);
 
-      await c.env.DB.prepare('UPDATE vehicles SET next_service_due_km = ? WHERE id = ?')
-        .bind(nextDueCheck.value, vehicleId)
+      await c.env.DB.prepare('UPDATE vehicles SET next_service_due_km = ? WHERE id = ? AND tenant_id = ?')
+        .bind(nextDueCheck.value, vehicleId, tenantId)
         .run();
 
-      const updatedRow = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ?`)
-        .bind(vehicleId)
+      const updatedRow = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ? AND v.tenant_id = ?`)
+        .bind(vehicleId, tenantId)
         .first<Record<string, unknown>>();
       const updated = mapVehicleRow(updatedRow!);
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -493,7 +502,7 @@ export function registerMaintenanceRoutes(
         updated.next_service_due_km ?? null
       );
 
-      await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env });
+      await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env, tenantId });
 
       return c.json({
         vehicle: updated,
@@ -521,6 +530,7 @@ export function registerMaintenanceRoutes(
     requireRole(['FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       let body: {
         vehicle_id?: number;
         visit_date?: string;
@@ -560,8 +570,8 @@ export function registerMaintenanceRoutes(
       if (!estCheck.ok) return c.json({ error: estCheck.error }, 400);
       const notes = (body.notes || '').trim();
 
-      const vehicleRow = await c.env.DB.prepare('SELECT id FROM vehicles WHERE id = ?')
-        .bind(vehicleId)
+      const vehicleRow = await c.env.DB.prepare('SELECT id FROM vehicles WHERE id = ? AND tenant_id = ?')
+        .bind(vehicleId, tenantId)
         .first<{ id: number }>();
       if (!vehicleRow) {
         return c.json({ error: 'Vehicle not found.' }, 404);
@@ -569,19 +579,20 @@ export function registerMaintenanceRoutes(
 
       const res = await c.env.DB.prepare(
         `INSERT INTO garage_visits
-           (vehicle_id, visit_date, workshop_name, reason, odometer_km, estimated_cost, approval_status, visit_status, notes, requested_by)
-         VALUES (?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', 'SCHEDULED', ?, ?)`
+           (tenant_id, vehicle_id, visit_date, workshop_name, reason, odometer_km, estimated_cost, approval_status, visit_status, notes, requested_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', 'SCHEDULED', ?, ?)`
       )
-        .bind(vehicleId, visitDate, workshopName, reason, odometerKm, estCheck.value, notes, actor.id)
+        .bind(tenantId, vehicleId, visitDate, workshopName, reason, odometerKm, estCheck.value, notes, actor.id)
         .run();
 
       const newId = res.meta.last_row_id;
-      const createdRow = await c.env.DB.prepare(`${GARAGE_SELECT_SQL} WHERE g.id = ?`)
-        .bind(newId)
+      const createdRow = await c.env.DB.prepare(`${GARAGE_SELECT_SQL} WHERE g.id = ? AND g.tenant_id = ?`)
+        .bind(newId, tenantId)
         .first<Record<string, unknown>>();
       const visit = mapGarageVisitRow(createdRow!);
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -609,7 +620,7 @@ export function registerMaintenanceRoutes(
           title: `Garage visit awaiting Admin approval: ${visit.reg_number}`,
           body: `${actor.full_name} requested garage visit for ${visit.reg_number} at ${visit.workshop_name} on ${visit.visit_date}: ${visit.reason}.`,
         },
-        { env: c.env, roles: ['ADMIN'] }
+        { env: c.env, roles: ['ADMIN'], tenantId }
       );
 
       return c.json({ visit }, 201);
@@ -623,6 +634,7 @@ export function registerMaintenanceRoutes(
     requireRole(['ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const id = Number(c.req.param('id'));
       if (!Number.isInteger(id) || id <= 0) {
         return c.json({ error: 'Invalid garage visit ID.' }, 400);
@@ -641,8 +653,8 @@ export function registerMaintenanceRoutes(
       }
       const approvalNotes = (body.approval_notes || '').trim();
 
-      const existingRow = await c.env.DB.prepare(`${GARAGE_SELECT_SQL} WHERE g.id = ?`)
-        .bind(id)
+      const existingRow = await c.env.DB.prepare(`${GARAGE_SELECT_SQL} WHERE g.id = ? AND g.tenant_id = ?`)
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
       if (!existingRow) {
         return c.json({ error: 'Garage visit record not found.' }, 404);
@@ -658,19 +670,20 @@ export function registerMaintenanceRoutes(
       await c.env.DB.prepare(
         `UPDATE garage_visits
          SET approval_status = ?, visit_status = ?, approved_by = ?, approved_at = ?, approval_notes = ?
-         WHERE id = ?`
+         WHERE id = ? AND tenant_id = ?`
       )
-        .bind(decision, nextVisitStatus, actor.id, nowIso, approvalNotes, id)
+        .bind(decision, nextVisitStatus, actor.id, nowIso, approvalNotes, id, tenantId)
         .run();
 
-      const updatedRow = await c.env.DB.prepare(`${GARAGE_SELECT_SQL} WHERE g.id = ?`)
-        .bind(id)
+      const updatedRow = await c.env.DB.prepare(`${GARAGE_SELECT_SQL} WHERE g.id = ? AND g.tenant_id = ?`)
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
       const visit = mapGarageVisitRow(updatedRow!);
 
       const action = decision === 'APPROVED' ? 'GARAGE_VISIT_APPROVED' : 'GARAGE_VISIT_REJECTED';
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -700,7 +713,7 @@ export function registerMaintenanceRoutes(
             visit.approval_notes ? ` Notes: ${visit.approval_notes}` : ''
           }`,
         },
-        { env: c.env, roles: ['FLEET_MANAGER', 'ADMIN'] }
+        { env: c.env, roles: ['FLEET_MANAGER', 'ADMIN'], tenantId }
       );
 
       return c.json({ visit });
@@ -714,6 +727,7 @@ export function registerMaintenanceRoutes(
     requireRole(['FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const id = Number(c.req.param('id'));
       if (!Number.isInteger(id) || id <= 0) {
         return c.json({ error: 'Invalid garage visit ID.' }, 400);
@@ -730,8 +744,8 @@ export function registerMaintenanceRoutes(
         return c.json({ error: 'Invalid request body.' }, 400);
       }
 
-      const existingRow = await c.env.DB.prepare(`${GARAGE_SELECT_SQL} WHERE g.id = ?`)
-        .bind(id)
+      const existingRow = await c.env.DB.prepare(`${GARAGE_SELECT_SQL} WHERE g.id = ? AND g.tenant_id = ?`)
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
       if (!existingRow) {
         return c.json({ error: 'Garage visit record not found.' }, 404);
@@ -766,17 +780,18 @@ export function registerMaintenanceRoutes(
       const nextNotes = body.notes !== undefined ? body.notes.trim() : oldVisit.notes;
 
       await c.env.DB.prepare(
-        'UPDATE garage_visits SET visit_status = ?, actual_cost = ?, notes = ? WHERE id = ?'
+        'UPDATE garage_visits SET visit_status = ?, actual_cost = ?, notes = ? WHERE id = ? AND tenant_id = ?'
       )
-        .bind(nextStatus, actualCostCheck.value, nextNotes, id)
+        .bind(nextStatus, actualCostCheck.value, nextNotes, id, tenantId)
         .run();
 
-      const updatedRow = await c.env.DB.prepare(`${GARAGE_SELECT_SQL} WHERE g.id = ?`)
-        .bind(id)
+      const updatedRow = await c.env.DB.prepare(`${GARAGE_SELECT_SQL} WHERE g.id = ? AND g.tenant_id = ?`)
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
       const visit = mapGarageVisitRow(updatedRow!);
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -805,7 +820,7 @@ export function registerMaintenanceRoutes(
             visit.actual_cost !== null ? ` Actual cost: $${visit.actual_cost.toFixed(2)}.` : ''
           }`,
         },
-        { env: c.env, roles: ['FLEET_MANAGER', 'ADMIN'] }
+        { env: c.env, roles: ['FLEET_MANAGER', 'ADMIN'], tenantId }
       );
 
       return c.json({ visit });
@@ -820,6 +835,7 @@ export function registerMaintenanceRoutes(
     requireRole(['FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       let body: {
         request_date?: string;
         vehicle_id?: number;
@@ -909,8 +925,8 @@ export function registerMaintenanceRoutes(
           return c.json({ error: 'Mileage must be a whole number 0 or greater.' }, 400);
         }
 
-        const dup = await c.env.DB.prepare('SELECT id FROM vehicles WHERE reg_number = ?')
-          .bind(regNumber)
+        const dup = await c.env.DB.prepare('SELECT id FROM vehicles WHERE UPPER(reg_number) = ? AND tenant_id = ?')
+          .bind(regNumber, tenantId)
           .first<{ id: number }>();
         if (dup) {
           return c.json(
@@ -922,19 +938,20 @@ export function registerMaintenanceRoutes(
         }
 
         const vehRes = await c.env.DB.prepare(
-          `INSERT INTO vehicles (reg_number, vehicle_type, vehicle_class, make_model, condition, last_known_mileage, next_service_due_km, active)
-           VALUES (?, ?, ?, ?, ?, ?, NULL, 1)`
+          `INSERT INTO vehicles (tenant_id, reg_number, vehicle_type, vehicle_class, make_model, condition, last_known_mileage, next_service_due_km, active)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1)`
         )
-          .bind(regNumber, vehicleType, vehicleClass, makeModel, condition, mileage)
+          .bind(tenantId, regNumber, vehicleType, vehicleClass, makeModel, condition, mileage)
           .run();
 
         targetVehicleId = vehRes.meta.last_row_id;
-        const vehRow = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ?`)
-          .bind(targetVehicleId)
+        const vehRow = await c.env.DB.prepare(`${VEHICLE_SELECT_SQL} WHERE v.id = ? AND v.tenant_id = ?`)
+          .bind(targetVehicleId, tenantId)
           .first<Record<string, unknown>>();
         createdVehicle = mapVehicleRow(vehRow!);
 
         await recordAudit(c.env.DB, {
+          tenantId,
           userId: actor.id,
           username: actor.username,
           userRole: actor.role,
@@ -957,8 +974,8 @@ export function registerMaintenanceRoutes(
         if (!targetVehicleId || !Number.isInteger(targetVehicleId) || targetVehicleId <= 0) {
           return c.json({ error: 'Select a vehicle from the Fleet Database or add a new vehicle.' }, 400);
         }
-        const existingVeh = await c.env.DB.prepare('SELECT id FROM vehicles WHERE id = ?')
-          .bind(targetVehicleId)
+        const existingVeh = await c.env.DB.prepare('SELECT id FROM vehicles WHERE id = ? AND tenant_id = ?')
+          .bind(targetVehicleId, tenantId)
           .first<{ id: number }>();
         if (!existingVeh) {
           return c.json({ error: 'Selected vehicle not found.' }, 404);
@@ -967,10 +984,11 @@ export function registerMaintenanceRoutes(
 
       const res = await c.env.DB.prepare(
         `INSERT INTO parts_purchase_requests
-           (request_date, vehicle_id, parts_required, is_full_service_kit, date_required, estimated_amount, quotation_file, quotation_filename, status, requested_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_ADMIN_AUTHORIZATION', ?)`
+           (tenant_id, request_date, vehicle_id, parts_required, is_full_service_kit, date_required, estimated_amount, quotation_file, quotation_filename, status, requested_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_ADMIN_AUTHORIZATION', ?)`
       )
         .bind(
+          tenantId,
           requestDate,
           targetVehicleId,
           partsRequired,
@@ -984,12 +1002,13 @@ export function registerMaintenanceRoutes(
         .run();
 
       const newId = res.meta.last_row_id;
-      const createdRow = await c.env.DB.prepare(`${PARTS_LIST_SELECT_SQL} WHERE p.id = ?`)
-        .bind(newId)
+      const createdRow = await c.env.DB.prepare(`${PARTS_LIST_SELECT_SQL} WHERE p.id = ? AND p.tenant_id = ?`)
+        .bind(newId, tenantId)
         .first<Record<string, unknown>>();
       const requestRecord = mapPartsRequestRow(createdRow!);
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -1020,7 +1039,7 @@ export function registerMaintenanceRoutes(
           title: `Parts purchase authorization required: ${requestRecord.reg_number}`,
           body: `${actor.full_name} requested $${requestRecord.estimated_amount.toFixed(2)} for ${requestRecord.parts_required} (${requestRecord.reg_number}), required by ${requestRecord.date_required}. Waiting for Admin authorization.`,
         },
-        { env: c.env, roles: ['ADMIN'] }
+        { env: c.env, roles: ['ADMIN'], tenantId }
       );
 
       return c.json(
@@ -1031,15 +1050,17 @@ export function registerMaintenanceRoutes(
   );
 
   app.get('/fleet-maintenance/parts-requests/:id/quotation', requireAuth, requirePinChanged(), async (c) => {
+    const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
     const id = Number(c.req.param('id'));
     if (!Number.isInteger(id) || id <= 0) {
       return c.json({ error: 'Invalid request ID.' }, 400);
     }
 
     const row = await c.env.DB.prepare(
-      'SELECT quotation_file, quotation_filename FROM parts_purchase_requests WHERE id = ?'
+      'SELECT quotation_file, quotation_filename FROM parts_purchase_requests WHERE id = ? AND tenant_id = ?'
     )
-      .bind(id)
+      .bind(id, tenantId)
       .first<{ quotation_file: string | null; quotation_filename: string | null }>();
 
     if (!row) {
@@ -1062,6 +1083,7 @@ export function registerMaintenanceRoutes(
     requireRole(['ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const id = Number(c.req.param('id'));
       if (!Number.isInteger(id) || id <= 0) {
         return c.json({ error: 'Invalid request ID.' }, 400);
@@ -1080,8 +1102,8 @@ export function registerMaintenanceRoutes(
       }
       const adminNotes = (body.admin_notes || '').trim();
 
-      const existingRow = await c.env.DB.prepare(`${PARTS_LIST_SELECT_SQL} WHERE p.id = ?`)
-        .bind(id)
+      const existingRow = await c.env.DB.prepare(`${PARTS_LIST_SELECT_SQL} WHERE p.id = ? AND p.tenant_id = ?`)
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
       if (!existingRow) {
         return c.json({ error: 'Parts purchase request not found.' }, 404);
@@ -1092,13 +1114,13 @@ export function registerMaintenanceRoutes(
       await c.env.DB.prepare(
         `UPDATE parts_purchase_requests
          SET status = ?, admin_notes = ?, authorized_by = ?, authorized_at = ?
-         WHERE id = ?`
+         WHERE id = ? AND tenant_id = ?`
       )
-        .bind(decision, adminNotes, actor.id, nowIso, id)
+        .bind(decision, adminNotes, actor.id, nowIso, id, tenantId)
         .run();
 
-      const updatedRow = await c.env.DB.prepare(`${PARTS_LIST_SELECT_SQL} WHERE p.id = ?`)
-        .bind(id)
+      const updatedRow = await c.env.DB.prepare(`${PARTS_LIST_SELECT_SQL} WHERE p.id = ? AND p.tenant_id = ?`)
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
       const updated = mapPartsRequestRow(updatedRow!);
 
@@ -1106,6 +1128,7 @@ export function registerMaintenanceRoutes(
         decision === 'REJECTED' ? 'PARTS_PURCHASE_REJECTED' : 'PARTS_PURCHASE_AUTHORIZED';
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -1128,7 +1151,7 @@ export function registerMaintenanceRoutes(
             updated.admin_notes ? ` Notes: ${updated.admin_notes}` : ''
           }`,
         },
-        { env: c.env, roles: ['FLEET_MANAGER', 'ADMIN'] }
+        { env: c.env, roles: ['FLEET_MANAGER', 'ADMIN'], tenantId }
       );
 
       return c.json({ request: updated });
@@ -1142,6 +1165,7 @@ export function registerMaintenanceRoutes(
     requireRole(['FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
       const id = Number(c.req.param('id'));
       if (!Number.isInteger(id) || id <= 0) {
         return c.json({ error: 'Invalid request ID.' }, 400);
@@ -1158,8 +1182,8 @@ export function registerMaintenanceRoutes(
         return c.json({ error: 'Only marking an approved request as PURCHASED is supported here.' }, 400);
       }
 
-      const existingRow = await c.env.DB.prepare(`${PARTS_LIST_SELECT_SQL} WHERE p.id = ?`)
-        .bind(id)
+      const existingRow = await c.env.DB.prepare(`${PARTS_LIST_SELECT_SQL} WHERE p.id = ? AND p.tenant_id = ?`)
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
       if (!existingRow) {
         return c.json({ error: 'Parts purchase request not found.' }, 404);
@@ -1173,16 +1197,17 @@ export function registerMaintenanceRoutes(
         );
       }
 
-      await c.env.DB.prepare("UPDATE parts_purchase_requests SET status = 'PURCHASED' WHERE id = ?")
-        .bind(id)
+      await c.env.DB.prepare("UPDATE parts_purchase_requests SET status = 'PURCHASED' WHERE id = ? AND tenant_id = ?")
+        .bind(id, tenantId)
         .run();
 
-      const updatedRow = await c.env.DB.prepare(`${PARTS_LIST_SELECT_SQL} WHERE p.id = ?`)
-        .bind(id)
+      const updatedRow = await c.env.DB.prepare(`${PARTS_LIST_SELECT_SQL} WHERE p.id = ? AND p.tenant_id = ?`)
+        .bind(id, tenantId)
         .first<Record<string, unknown>>();
       const updated = mapPartsRequestRow(updatedRow!);
 
       await recordAudit(c.env.DB, {
+        tenantId,
         userId: actor.id,
         username: actor.username,
         userRole: actor.role,
@@ -1203,7 +1228,7 @@ export function registerMaintenanceRoutes(
           title: `Parts purchased: ${updated.reg_number}`,
           body: `${actor.full_name} marked approved parts request for ${updated.reg_number} (${updated.parts_required}) as Purchased.`,
         },
-        { env: c.env, roles: ['FLEET_MANAGER', 'ADMIN'] }
+        { env: c.env, roles: ['FLEET_MANAGER', 'ADMIN'], tenantId }
       );
 
       return c.json({ request: updated });

@@ -23,6 +23,7 @@ import { api, ApiError } from '../lib/api';
 import {
   CACHE_KEYS,
   ONLINE_RECONNECTED_EVENT,
+  getScopedStorageKey,
   readCachedEntry,
   type CachedDriversPayload,
   type CachedVehiclesPayload,
@@ -132,8 +133,8 @@ const ROADWORTHY_CONDITIONS = VEHICLE_CONDITIONS.filter(
 
 function readInitialBookableCache(): { vehicles: Vehicle[]; drivers: Driver[]; hydrated: boolean } {
   try {
-    const rawV = localStorage.getItem('fleet_secure_cache_bookable_vehicles');
-    const rawD = localStorage.getItem('fleet_secure_cache_bookable_drivers');
+    const rawV = localStorage.getItem(getScopedStorageKey('cache_bookable_vehicles'));
+    const rawD = localStorage.getItem(getScopedStorageKey('cache_bookable_drivers'));
     if (rawV && rawD) {
       return {
         vehicles: JSON.parse(rawV) as Vehicle[],
@@ -166,7 +167,8 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
   onSaved,
   onQueued,
 }) => {
-  const draftKey = `fleet_secure_draft_out_${tripType}`;
+  const isDriverRole = user.role === 'DRIVER';
+  const draftKey = getScopedStorageKey(`draft_out_${tripType}`);
   const [initialDraft] = useState<Partial<OutDraft>>(() => readInitialOutDraft(draftKey));
   const [initialLists] = useState(() => readInitialBookableCache());
 
@@ -373,11 +375,11 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
           setDrivers(activeDrivers);
           try {
             localStorage.setItem(
-              'fleet_secure_cache_bookable_vehicles',
+              getScopedStorageKey('cache_bookable_vehicles'),
               JSON.stringify(activeVehicles)
             );
             localStorage.setItem(
-              'fleet_secure_cache_bookable_drivers',
+              getScopedStorageKey('cache_bookable_drivers'),
               JSON.stringify(activeDrivers)
             );
           } catch {
@@ -387,8 +389,8 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
         .catch((err) => {
           if (!active) return;
           try {
-            const cachedV = localStorage.getItem('fleet_secure_cache_bookable_vehicles');
-            const cachedD = localStorage.getItem('fleet_secure_cache_bookable_drivers');
+            const cachedV = localStorage.getItem(getScopedStorageKey('cache_bookable_vehicles'));
+            const cachedD = localStorage.getItem(getScopedStorageKey('cache_bookable_drivers'));
             if (cachedV && cachedD) {
               setVehicles(JSON.parse(cachedV) as Vehicle[]);
               setDrivers(JSON.parse(cachedD) as Driver[]);
@@ -460,17 +462,18 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
     const q = driverSearch.trim().toLowerCase();
     const list = !q
       ? drivers
-      : drivers.filter(
-          (d) =>
-            d.full_name.toLowerCase().includes(q) ||
-            (d.licence_number ?? '').toLowerCase().includes(q) ||
-            (d.ddc_number ?? '').toLowerCase().includes(q) ||
-            d.phone.toLowerCase().includes(q)
+      : drivers.filter((d) =>
+          isDriverRole
+            ? d.full_name.toLowerCase().includes(q)
+            : d.full_name.toLowerCase().includes(q) ||
+              (d.licence_number ?? '').toLowerCase().includes(q) ||
+              (d.ddc_number ?? '').toLowerCase().includes(q) ||
+              d.phone.toLowerCase().includes(q)
         );
     const available = list.filter((d) => d.derived_status === 'Available');
     const unavailable = list.filter((d) => d.derived_status !== 'Available');
     return { available, unavailable };
-  }, [drivers, driverSearch]);
+  }, [drivers, driverSearch, isDriverRole]);
 
   const handleSelectVehicle = (nextId: string) => {
     setVehicleId(nextId);
@@ -496,7 +499,7 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
       setNewDriverFullName(prefill.full_name);
       setNewDriverLicence(prefill.licence_number ?? '');
       setNewDriverLicenceCode(prefill.licence_code ?? '');
-      setNewDriverPhone(prefill.phone);
+      setNewDriverPhone(prefill.phone ?? '');
       setNewDriverAddress(prefill.address ?? '');
       setNewDriverExpiry(prefill.licence_expiry ?? '');
       setNewDriverLicenceDoc(prefill.licence_document ?? null);
@@ -529,7 +532,7 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
   const applyNewDriver = () => {
     setNewDriverErr(null);
     const fullName = newDriverFullName.trim();
-    const licenceNumber = newDriverLicence.trim().toUpperCase() || null;
+    const licenceNumber = newDriverLicence.trim().toUpperCase();
     const licenceCode = newDriverLicenceCode.trim() || null;
     const phone = newDriverPhone.trim();
     const address = newDriverAddress.trim();
@@ -542,19 +545,19 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
       setNewDriverErr('Enter the driver’s full name (at least 2 characters).');
       return;
     }
-    if (licenceNumber && licenceNumber.length < 2) {
-      setNewDriverErr('Licence number must be at least 2 characters when provided.');
+    if (!licenceNumber || licenceNumber.length < 2) {
+      setNewDriverErr('Enter the driver’s Driving Licence Number (at least 2 characters).');
       return;
     }
-    if (phone.length < 5) {
-      setNewDriverErr('Enter a valid contact phone number.');
+    if (phone && phone.length < 5) {
+      setNewDriverErr('Phone number must be at least 5 characters if provided.');
       return;
     }
     if (licenceExpiry && !/^\d{4}-\d{2}-\d{2}$/.test(licenceExpiry)) {
       setNewDriverErr('Licence expiry date must be in YYYY-MM-DD format.');
       return;
     }
-    if (licenceNumber) {
+    if (!isDriverRole) {
       const existing = drivers.find(
         (d) => d.licence_number && d.licence_number.toUpperCase() === licenceNumber
       );
@@ -1289,19 +1292,19 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-blue-950">
-                        Phone Number *
+                        Phone Number (optional)
                       </label>
                       <input
                         type="tel"
                         value={newDriverPhone}
                         onChange={(e) => setNewDriverPhone(e.target.value)}
-                        placeholder="+263 77..."
+                        placeholder="+263 77... (optional)"
                         className="cyan-glow-input mt-1 block w-full min-h-[42px] rounded-lg border border-blue-200 bg-white px-3 text-sm text-blue-950"
                       />
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-blue-950">
-                        Licence Number (optional)
+                        Driving Licence Number *
                       </label>
                       <input
                         type="text"
@@ -1391,7 +1394,7 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
 
                   <div className="space-y-2">
                     <DocumentUploadField
-                      label="Driving Licence Copy"
+                      label="Driving Licence Copy (optional)"
                       value={newDriverLicenceDoc}
                       onChange={setNewDriverLicenceDoc}
                     />
@@ -1510,7 +1513,9 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                    <span>Phone: {pendingDriver.phone}</span>
+                    <span>
+                      {pendingDriver.phone ? `Phone: ${pendingDriver.phone}` : 'Phone: Optional (not provided)'}
+                    </span>
                     <button
                       type="button"
                       onClick={() => setPendingDriver(null)}
@@ -1546,7 +1551,11 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
                       type="search"
                       value={driverSearch}
                       onChange={(e) => setDriverSearch(e.target.value)}
-                      placeholder="Filter directory by driver name, licence, or phone..."
+                      placeholder={
+                        isDriverRole
+                          ? 'Filter directory by driver name...'
+                          : 'Filter directory by driver name, licence, or phone...'
+                      }
                       className="cyan-glow-input block w-full min-h-[44px] rounded-xl border border-blue-200 pl-10 pr-3 text-sm text-blue-950 placeholder:text-slate-400"
                     />
                   </div>
@@ -1561,14 +1570,20 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
                     </option>
                     {filteredDrivers.available.map((d) => (
                       <option key={d.id} value={d.id}>
-                        {d.full_name} ({d.licence_number ?? 'No licence'}) · {d.phone}
+                        {isDriverRole
+                          ? d.full_name
+                          : `${d.full_name} (${d.licence_number ?? 'No licence'})${
+                              d.phone ? ` · ${d.phone}` : ''
+                            }`}
                       </option>
                     ))}
                     {filteredDrivers.unavailable.length > 0 && (
                       <optgroup label="Currently Out on Trip (Unavailable)">
                         {filteredDrivers.unavailable.map((d) => (
                           <option key={d.id} value={d.id} disabled>
-                            {d.full_name} ({d.licence_number ?? 'No licence'}) — {d.derived_status}
+                            {isDriverRole
+                              ? `${d.full_name} — ${d.derived_status}`
+                              : `${d.full_name} (${d.licence_number ?? 'No licence'}) — ${d.derived_status}`}
                           </option>
                         ))}
                       </optgroup>
@@ -1579,14 +1594,23 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
                       <span>
                         <strong className="text-blue-950">{selectedDriver.full_name}</strong>
                       </span>
-                      <span className="font-mono text-slate-600">
-                        Licence: {selectedDriver.licence_number ?? 'Not recorded'}
-                        {selectedDriver.licence_code ? ` · ${selectedDriver.licence_code}` : ''}
-                      </span>
-                      <span>Phone: {selectedDriver.phone}</span>
+                      {isDriverRole ? (
+                        <span className="text-cyan-800 font-medium">
+                          Status: {selectedDriver.derived_status}
+                        </span>
+                      ) : (
+                        <>
+                          <span className="font-mono text-slate-600">
+                            Licence: {selectedDriver.licence_number ?? 'Not recorded'}
+                            {selectedDriver.licence_code ? ` · ${selectedDriver.licence_code}` : ''}
+                          </span>
+                          <span>Phone: {selectedDriver.phone || 'Not recorded'}</span>
+                        </>
+                      )}
                     </div>
                   )}
-                  {selectedDriver &&
+                  {!isDriverRole &&
+                    selectedDriver &&
                     (selectedDriver.licence_status === 'EXPIRING_SOON' ||
                       selectedDriver.licence_status === 'EXPIRED') && (
                       <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
