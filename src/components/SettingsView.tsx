@@ -142,6 +142,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     (readCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral)?.data ?? getCachedSettings())
       ?.company_logo ?? ''
   );
+  const onSettingsChangedRef = useRef(onSettingsChanged);
+  onSettingsChangedRef.current = onSettingsChanged;
+  const logoUploadSeqRef = useRef(0);
   const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
   const [settingsErr, setSettingsErr] = useState<string | null>(null);
 
@@ -238,24 +241,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setLoadingSettings(false);
       return;
     }
+    const seqAtStart = logoUploadSeqRef.current;
     const cachedEntry = readCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral);
     const cachedFallback = cachedEntry?.data ?? getCachedSettings();
-    if (cachedFallback) {
+    if (cachedFallback && logoUploadSeqRef.current === seqAtStart) {
       setSettings(cachedFallback);
       lastSyncedLogoRef.current = cachedFallback.company_logo || '';
+      setLogoSyncState(cachedFallback.company_logo ? 'synced' : 'idle');
       setLoadingSettings(false);
-    } else {
+    } else if (!cachedFallback) {
       setLoadingSettings(true);
     }
     setSettingsErr(null);
     try {
       const res = await api.getSettings();
+      if (logoUploadSeqRef.current !== seqAtStart) {
+        return;
+      }
       setSettings(res.settings);
       lastSyncedLogoRef.current = res.settings.company_logo || '';
       setLogoSyncState(res.settings.company_logo ? 'synced' : 'idle');
       writeCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral, res.settings);
-      onSettingsChanged?.(res.settings);
+      onSettingsChangedRef.current?.(res.settings);
     } catch (err) {
+      if (logoUploadSeqRef.current !== seqAtStart) {
+        return;
+      }
       const offline =
         (typeof navigator !== 'undefined' && navigator.onLine === false) ||
         isLikelyNetworkError(err);
@@ -270,7 +281,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     } finally {
       setLoadingSettings(false);
     }
-  }, [canLoadAdminData, onSettingsChanged]);
+  }, [canLoadAdminData]);
 
   useEffect(() => {
     void loadGeneralSettings();
@@ -379,6 +390,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         mimeType: string;
       }
     ) => {
+      const mySeq = ++logoUploadSeqRef.current;
+
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         setPendingLogoSync(logoDataUrl);
         setLogoSyncState('pending');
@@ -392,7 +405,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setSettingsErr(null);
       try {
         const res = await api.updateSettings({ company_logo: logoDataUrl });
+        if (logoUploadSeqRef.current !== mySeq) return;
         const confirmedLogo = res.settings.company_logo || '';
+        if (logoDataUrl && !confirmedLogo) {
+          throw new Error('Server did not return the saved company logo.');
+        }
         lastSyncedLogoRef.current = confirmedLogo;
         setPendingLogoSync(null);
         setSettings((prev) => ({ ...prev, company_logo: confirmedLogo }));
@@ -407,25 +424,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             ? 'Company logo uploaded and synced to the cloud database.'
             : 'Company logo removed from the cloud database.'
         );
-        onSettingsChanged?.(res.settings);
+        onSettingsChangedRef.current?.(res.settings);
       } catch (err) {
+        if (logoUploadSeqRef.current !== mySeq) return;
+        setPendingLogoSync(logoDataUrl);
         if (isLikelyNetworkError(err)) {
-          setPendingLogoSync(logoDataUrl);
           setLogoSyncState('pending');
           setSettingsErr(
             'Could not reach the cloud database to save the logo. Click Retry Cloud Sync once connected.'
           );
         } else {
-          setPendingLogoSync(null);
-          setSettings((prev) => ({ ...prev, company_logo: lastSyncedLogoRef.current }));
           setLogoSyncState('error');
           setSettingsErr(
-            err instanceof ApiError ? err.message : 'Could not save company logo to the cloud database.'
+            err instanceof ApiError
+              ? err.message
+              : err instanceof Error
+                ? err.message
+                : 'Could not save company logo to the cloud database.'
           );
         }
       }
     },
-    [onSettingsChanged]
+    []
   );
 
   useEffect(() => {
@@ -672,6 +692,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setLogoSyncState('error');
       return;
     }
+    logoUploadSeqRef.current += 1;
     setLogoProcessing(true);
     setLogoSyncState('processing');
     setSettingsErr(null);
@@ -724,15 +745,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSavingSettings(true);
     setSettingsErr(null);
     setSettingsMsg(null);
+    const saveSeq = ++logoUploadSeqRef.current;
     try {
       const res = await api.updateSettings(settings);
-      setSettings(res.settings);
-      lastSyncedLogoRef.current = res.settings.company_logo || '';
-      setPendingLogoSync(null);
-      setLogoSyncState(res.settings.company_logo ? 'synced' : 'idle');
+      if (logoUploadSeqRef.current === saveSeq) {
+        setSettings(res.settings);
+        lastSyncedLogoRef.current = res.settings.company_logo || '';
+        setPendingLogoSync(null);
+        setLogoSyncState(res.settings.company_logo ? 'synced' : 'idle');
+      }
       writeCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral, res.settings);
       setSettingsMsg('System settings saved and synced to the cloud database.');
-      onSettingsChanged?.(res.settings);
+      onSettingsChangedRef.current?.(res.settings);
     } catch (err) {
       setSettingsErr(err instanceof ApiError ? err.message : 'Could not save settings.');
     } finally {
@@ -1103,7 +1127,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         {logoSyncState === 'idle' && !settings.company_logo && (
                           <span className="inline-flex items-center gap-1.5 text-slate-500">
                             <Cloud className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                            PNG, JPG, WEBP, GIF, or SVG (auto-resized up to 512px)
+                            PNG, JPG, WEBP, GIF, or SVG (auto-optimized up to 300px)
                           </span>
                         )}
                         {settings.company_logo && (
@@ -1152,7 +1176,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         className="sr-only"
                       />
                     </label>
-                    {pendingLogoSync !== null && logoSyncState === 'pending' && (
+                    {pendingLogoSync !== null && (logoSyncState === 'pending' || logoSyncState === 'error') && (
                       <button
                         type="button"
                         onClick={() => void syncLogoToCloud(pendingLogoSync, logoMeta ?? undefined)}

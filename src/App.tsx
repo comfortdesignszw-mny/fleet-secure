@@ -269,15 +269,27 @@ export default function App() {
     };
   }, [user?.id, user?.role, user?.must_change_pin]);
 
+  const handleSettingsChanged = useCallback((updated: AppSettings) => {
+    setSettings(updated);
+  }, []);
+
   useEffect(() => {
     if (!user || user.must_change_pin) return;
+    let cancelled = false;
     api
       .getSettings()
-      .then((res) => setSettings(res.settings))
+      .then((res) => {
+        if (!cancelled) {
+          setSettings(res.settings);
+        }
+      })
       .catch(() => {
         // Keep cached/default settings if offline
       });
-  }, [user, isOnline]);
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, user?.tenant_id, user?.must_change_pin, isOnline]);
 
   // Apply deep-linked notification route from URL or Service Worker click once user session is ready
   useEffect(() => {
@@ -1026,7 +1038,7 @@ export default function App() {
               initialTab={settingsTab}
               pendingDriverLogin={pendingDriverLogin}
               onConsumePendingDriverLogin={() => setPendingDriverLogin(null)}
-              onSettingsChanged={(updated) => setSettings(updated)}
+              onSettingsChanged={handleSettingsChanged}
               onUserUpdated={(updatedUser) => setUser(updatedUser)}
               onBackHome={() => navigateTo('home')}
             />

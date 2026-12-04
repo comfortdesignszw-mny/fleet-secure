@@ -182,6 +182,28 @@ export function clearTenantCachesAndDrafts(): void {
   }
 }
 
+export function pruneHeavyOfflineCaches(): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const keysToPrune: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (
+        k.startsWith(CACHE_PREFIX) &&
+        (k.includes('_report_') || k.includes('_audit_logs_recent'))
+      ) {
+        keysToPrune.push(k);
+      }
+    }
+    for (const k of keysToPrune) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
 export const CACHE_KEYS = {
   dashboardDefault: 'dashboard_default',
   dashboardRange: (from: string, to: string) => `dashboard_${from || 'start'}_${to || 'end'}`,
@@ -229,7 +251,14 @@ export function writeCachedEntry<T>(key: string, data: T): CachedPayload<T> {
   try {
     if (typeof localStorage !== 'undefined') {
       const scope = getActiveCacheScope();
-      localStorage.setItem(`${CACHE_PREFIX}${scope}_${key}`, JSON.stringify(entry));
+      const storageKey = `${CACHE_PREFIX}${scope}_${key}`;
+      const serialized = JSON.stringify(entry);
+      try {
+        localStorage.setItem(storageKey, serialized);
+      } catch {
+        pruneHeavyOfflineCaches();
+        localStorage.setItem(storageKey, serialized);
+      }
     }
   } catch {
     // Ignore storage quota errors cleanly

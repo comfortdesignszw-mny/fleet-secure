@@ -45,6 +45,7 @@ import {
   CACHE_KEYS,
   clearTenantCachesAndDrafts,
   computeCacheScope,
+  pruneHeavyOfflineCaches,
   setActiveCacheScope,
   writeCachedEntry,
 } from './offlineCache';
@@ -136,11 +137,19 @@ export function getCachedSettings(): AppSettings | null {
   }
 }
 
+let settingsSyncSeq = 0;
+
 export function setCachedSettings(settings: AppSettings | null): void {
   try {
     if (typeof localStorage === 'undefined') return;
     if (settings) {
-      localStorage.setItem(CACHED_SETTINGS_KEY, JSON.stringify(settings));
+      const serialized = JSON.stringify(settings);
+      try {
+        localStorage.setItem(CACHED_SETTINGS_KEY, serialized);
+      } catch {
+        pruneHeavyOfflineCaches();
+        localStorage.setItem(CACHED_SETTINGS_KEY, serialized);
+      }
       setCachedPublicBranding({
         company_name: settings.company_name,
         company_logo: settings.company_logo || '',
@@ -177,7 +186,13 @@ export function setCachedPublicBranding(branding: PublicBranding | null): void {
   try {
     if (typeof localStorage === 'undefined') return;
     if (branding) {
-      localStorage.setItem(CACHED_BRANDING_KEY, JSON.stringify(branding));
+      const serialized = JSON.stringify(branding);
+      try {
+        localStorage.setItem(CACHED_BRANDING_KEY, serialized);
+      } catch {
+        pruneHeavyOfflineCaches();
+        localStorage.setItem(CACHED_BRANDING_KEY, serialized);
+      }
     } else {
       localStorage.removeItem(CACHED_BRANDING_KEY);
     }
@@ -349,17 +364,27 @@ export const api = {
   },
 
   getSettings: async () => {
+    const seqAtStart = settingsSyncSeq;
     const res = await request<{ settings: AppSettings }>('/settings');
-    setCachedSettings(res.settings);
-    writeCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral, res.settings);
+    if (seqAtStart === settingsSyncSeq) {
+      setCachedSettings(res.settings);
+      writeCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral, res.settings);
+    } else {
+      const latest = getCachedSettings();
+      if (latest) {
+        return { settings: latest };
+      }
+    }
     return res;
   },
 
   updateSettings: async (settings: Partial<AppSettings>) => {
+    settingsSyncSeq += 1;
     const res = await request<{ settings: AppSettings; syncedAt?: string }>('/settings', {
       method: 'PUT',
       body: JSON.stringify(settings),
     });
+    settingsSyncSeq += 1;
     setCachedSettings(res.settings);
     writeCachedEntry<AppSettings>(CACHE_KEYS.settingsGeneral, res.settings);
     return res;
