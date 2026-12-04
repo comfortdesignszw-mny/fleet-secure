@@ -32,7 +32,6 @@ import {
   type ChecklistSummary,
   type CreateSubhirePayload,
   type FuelLevel,
-  type PlateScanResult,
   type SubhireReceipt,
   type UserPublic,
   type Vehicle,
@@ -43,7 +42,6 @@ import type { ChecklistPrefill } from './ChecklistsView';
 import { DashboardPhotoCapture } from './DashboardPhotoCapture';
 import { FuelGaugePicker } from './FuelGaugePicker';
 import { LinkChecklistModal } from './LinkChecklistModal';
-import { PlateScannerCard } from './PlateScannerCard';
 
 interface SubhireReceiveFormProps {
   user: UserPublic;
@@ -825,26 +823,6 @@ export const SubhireReceiveForm: React.FC<SubhireReceiveFormProps> = ({
             {error}
           </div>
         )}
-
-        <PlateScannerCard
-          mode="SUBHIRE_RECEIVE"
-          onMatchedVehicle={(res: PlateScanResult) => {
-            const mv = res.matched_vehicle;
-            if (!mv) return;
-            setVehicles((prev) => (prev.some((v) => v.id === mv.id) ? prev : [mv, ...prev]));
-            setVehicleEntryMode('existing');
-            setExistingVehicleId(String(mv.id));
-            setReceivedMileage(String(mv.last_known_mileage));
-            setError(null);
-          }}
-          onNewVehicleChoice={(plate, saveToDir) => {
-            setVehicleEntryMode('new');
-            setExistingVehicleId('');
-            setRegNumber(plate.toUpperCase());
-            setSaveToDirectory(saveToDir);
-            setError(null);
-          }}
-        />
 
         {/* Section A — Subhirer Details */}
         <div className="rounded-xl border border-blue-200/90 bg-blue-50/30 p-4 space-y-4">

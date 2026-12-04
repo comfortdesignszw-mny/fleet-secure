@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -47,7 +47,6 @@ import {
   type FuelLevel,
   type NewDriverInput,
   type NewVehicleInput,
-  type PlateScanResult,
   type TripFlag,
   type TripSummary,
   type TripType,
@@ -60,7 +59,6 @@ import { DashboardPhotoCapture } from './DashboardPhotoCapture';
 import { DocumentUploadField } from './DocumentUploadField';
 import { FuelGaugePicker } from './FuelGaugePicker';
 import { LinkChecklistModal } from './LinkChecklistModal';
-import { PlateScannerCard } from './PlateScannerCard';
 
 interface LinkedChecklistBadge {
   id: number;
@@ -241,7 +239,6 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
   const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const newVehicleSectionRef = useRef<HTMLDivElement | null>(null);
 
   // Accept linked checklist returned from ChecklistsView creation flow
   useEffect(() => {
@@ -1232,48 +1229,6 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
           </div>
         ) : (
           <>
-            <PlateScannerCard
-              mode={tripType === 'HIRE' ? 'HIRE_OUT' : 'ERRAND_OUT'}
-              onMatchedVehicle={(res: PlateScanResult) => {
-                const mv = res.matched_vehicle;
-                if (!mv) return;
-                setVehicles((prev) => (prev.some((v) => v.id === mv.id) ? prev : [mv, ...prev]));
-                if (
-                  mv.derived_status !== 'Available' ||
-                  mv.condition === 'Accident' ||
-                  mv.condition === 'Grounded'
-                ) {
-                  setError(
-                    `Matched vehicle ${mv.reg_number} is currently unavailable (${
-                      mv.derived_status !== 'Available' ? mv.derived_status : mv.condition
-                    }).`
-                  );
-                  return;
-                }
-                setPendingVehicle(null);
-                setShowNewVehicleForm(false);
-                setVehicleId(String(mv.id));
-                setMileageOut(String(mv.last_known_mileage));
-                setError(null);
-              }}
-              onNewVehicleChoice={(plate, saveToDirectory) => {
-                setVehicleId('');
-                setPendingVehicle(null);
-                setNewVehicleErr(null);
-                setNewVehicleReg(plate.toUpperCase());
-                setNewVehicleType('Sedan');
-                setNewVehicleMakeModel('');
-                setNewVehicleCondition('Good');
-                setNewVehicleMileage(mileageOut || '0');
-                setNewVehicleSaveToDir(saveToDirectory);
-                setShowNewVehicleForm(true);
-                setError(null);
-                setTimeout(() => {
-                  newVehicleSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                }, 60);
-              }}
-            />
-
             {/* Driver directory picker + inline "+ New Driver" */}
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1740,10 +1695,7 @@ export const TripOutForm: React.FC<TripOutFormProps> = ({
               </div>
 
               {showNewVehicleForm ? (
-                <div
-                  ref={newVehicleSectionRef}
-                  className="rounded-xl border border-cyan-300 bg-blue-50/40 p-4 space-y-3.5"
-                >
+                <div className="rounded-xl border border-cyan-300 bg-blue-50/40 p-4 space-y-3.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-bold text-blue-950">
                       Add New Vehicle for This Trip

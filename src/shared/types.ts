@@ -996,22 +996,6 @@ export interface ReleaseSubhirePayload {
   device_time?: string;
 }
 
-export interface PlateScanResult {
-  detected_plate: string;
-  normalized_plate: string;
-  confidence: 'HIGH' | 'MEDIUM' | 'LOW';
-  notes?: string;
-  matched_vehicle: Vehicle | null;
-  inactive_vehicle?: {
-    id: number;
-    reg_number: string;
-    make_model: string;
-    vehicle_type: string;
-  } | null;
-  open_trip: TripSummary | null;
-  active_subhire: SubhireReceipt | null;
-}
-
 // ==================== CHECKLIST & VEHICLE MATCHING RULES ====================
 
 export function normalizeMatchReg(val: string | null | undefined): string {

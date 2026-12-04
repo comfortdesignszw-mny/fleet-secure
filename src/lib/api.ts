@@ -24,7 +24,6 @@ import type {
   NotificationRecipient,
   NotificationRecord,
   PartsPurchaseRequest,
-  PlateScanResult,
   ReleaseSubhirePayload,
   ReportPreviewData,
   ReportType,
@@ -1065,22 +1064,5 @@ export const api = {
     requestNotificationsRefresh();
     notifyMaintenanceUpdated();
     return res;
-  },
-
-  // ---------------- OCR PLATE SCANNER ----------------
-  scanPlate: async (image: string, mode?: string): Promise<PlateScanResult> => {
-    const res = await request<{ result: PlateScanResult }>('/ocr/scan-plate', {
-      method: 'POST',
-      body: JSON.stringify({ image, mode }),
-    });
-    return res.result;
-  },
-
-  lookupPlate: async (plate: string, mode?: string): Promise<PlateScanResult> => {
-    const res = await request<{ result: PlateScanResult }>('/ocr/lookup-plate', {
-      method: 'POST',
-      body: JSON.stringify({ plate, mode }),
-    });
-    return res.result;
   },
 };

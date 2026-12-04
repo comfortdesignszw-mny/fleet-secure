@@ -23,7 +23,6 @@ import {
   toHarareYmd,
   type ChecklistSummary,
   type FuelLevel,
-  type PlateScanResult,
   type ReleaseSubhirePayload,
   type SubhireReceipt,
   type UserPublic,
@@ -33,7 +32,6 @@ import type { ChecklistPrefill } from './ChecklistsView';
 import { DashboardPhotoCapture } from './DashboardPhotoCapture';
 import { FuelGaugePicker } from './FuelGaugePicker';
 import { LinkChecklistModal } from './LinkChecklistModal';
-import { PlateScannerCard } from './PlateScannerCard';
 
 export interface SubhireReleaseChecklistTarget {
   mode: 'return_existing' | 'create_new';
@@ -846,24 +844,6 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
           </div>
         ) : (
           <>
-            <PlateScannerCard
-              mode="SUBHIRE_RELEASE"
-              onMatchedVehicle={(res: PlateScanResult) => {
-                const match = activeReceipts.find(
-                  (r) =>
-                    (res.active_subhire && r.id === res.active_subhire.id) ||
-                    (res.matched_vehicle && r.vehicle_id === res.matched_vehicle.id)
-                );
-                if (match) {
-                  handleSelectReceipt(String(match.id));
-                } else if (res.matched_vehicle) {
-                  setError(
-                    `Scanned plate ${res.matched_vehicle.reg_number} has no active received subhire awaiting release.`
-                  );
-                }
-              }}
-            />
-
             {/* Open Subhire Receipt Picker */}
             <div className="space-y-2.5">
               <label htmlFor="rel-subhire" className="block text-sm font-semibold text-blue-950">

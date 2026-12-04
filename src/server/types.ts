@@ -39,5 +39,4 @@ export interface AppEnv {
   EMAIL_FROM?: string;
   CRON_SECRET?: string;
   ALLOW_PREVIEW_SIGNUP?: string;
-  GEMINI_API_KEY?: string;
 }

@@ -5,13 +5,11 @@ import test from 'node:test';
 import { createApp } from '../src/server/app';
 import { LocalD1Adapter } from '../src/server/local-d1';
 import { purgeExpiredDashboardPhotos } from '../src/server/notifications';
-import { matchPlateInDirectory } from '../src/server/ocr';
 import { ensureInitialSeed, resetSeedCacheForTests } from '../src/server/seed';
 import type { AppEnv } from '../src/server/types';
 import type {
   Driver,
   NotificationRecord,
-  PlateScanResult,
   ReportPreviewData,
   SubhireReceipt,
   TripDetail,
@@ -608,183 +606,6 @@ test('Security middleware blocks SQLi, XSS, phishing links, CSRF, and rate-limit
   assert.equal(hitRateLimit, true);
 });
 
-test('License plate OCR endpoint validation, honest 503 when key missing, and directory plate matching', async () => {
-  const { db, env } = createTestEnv({ GEMINI_API_KEY: '' });
-  await ensureInitialSeed(db, env);
-  const app = createApp();
-  const adminCookie = await loginAndChangePin(app, env, 'munyaradzimc', '1234', '9999');
-
-  // Unauthenticated scan blocked -> 401
-  const unauthRes = await app.fetch(
-    new Request('http://localhost/api/ocr/scan-plate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ image: TINY_PNG_DATA_URL }),
-    }),
-    env
-  );
-  assert.equal(unauthRes.status, 401);
-
-  // Invalid image rejected -> 400
-  const invalidImgRes = await app.fetch(
-    new Request('http://localhost/api/ocr/scan-plate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ image: 'not-an-image' }),
-    }),
-    env
-  );
-  assert.equal(invalidImgRes.status, 400);
-
-  // Honest 503 when GEMINI_API_KEY is not configured
-  const missingKeyRes = await app.fetch(
-    new Request('http://localhost/api/ocr/scan-plate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ image: TINY_PNG_DATA_URL }),
-    }),
-    env
-  );
-  assert.equal(missingKeyRes.status, 503);
-
-  // Directory matching normalizes spaces/case and surfaces open trip status
-  const vRes = await app.fetch(
-    new Request('http://localhost/api/vehicles', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({
-        reg_number: 'AFX 4821',
-        vehicle_type: 'Double Cab',
-        make_model: 'Toyota Hilux',
-        condition: 'Good',
-        last_known_mileage: 18500,
-      }),
-    }),
-    env
-  );
-  assert.equal(vRes.status, 201);
-  const createdVehicle = ((await vRes.json()) as { vehicle: Vehicle }).vehicle;
-
-  const matched = await matchPlateInDirectory(db, 'afx4821');
-  assert.equal(matched.normalized_plate, 'AFX4821');
-  assert.ok(matched.matched_vehicle);
-  assert.equal(matched.matched_vehicle.id, createdVehicle.id);
-  assert.equal(matched.matched_vehicle.reg_number, 'AFX 4821');
-  assert.equal(matched.open_trip, null);
-
-  const unmatched = await matchPlateInDirectory(db, 'ZZZ 9999');
-  assert.equal(unmatched.matched_vehicle, null);
-  assert.equal(unmatched.normalized_plate, 'ZZZ 9999');
-
-  // Unauthenticated lookup blocked -> 401
-  const unauthLookup = await app.fetch(
-    new Request('http://localhost/api/ocr/lookup-plate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ plate: 'AFX 4821' }),
-    }),
-    env
-  );
-  assert.equal(unauthLookup.status, 401);
-
-  // Too short lookup rejected -> 400
-  const shortLookup = await app.fetch(
-    new Request('http://localhost/api/ocr/lookup-plate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ plate: 'A-' }),
-    }),
-    env
-  );
-  assert.equal(shortLookup.status, 400);
-
-  // Hyphen/lowercase lookup matches vehicle and logs to plate_scans
-  const matchLookupRes = await app.fetch(
-    new Request('http://localhost/api/ocr/lookup-plate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ plate: 'afx-4821', mode: 'HIRE_OUT' }),
-    }),
-    env
-  );
-  assert.equal(matchLookupRes.status, 200);
-  const matchPayload = (await matchLookupRes.json()) as { result: PlateScanResult };
-  assert.ok(matchPayload.result.matched_vehicle);
-  assert.equal(matchPayload.result.matched_vehicle.id, createdVehicle.id);
-  assert.equal(matchPayload.result.matched_vehicle.reg_number, 'AFX 4821');
-  assert.equal(matchPayload.result.open_trip, null);
-
-  // Unmatched lookup returns null matched_vehicle and logs NOT_FOUND in plate_scans
-  const missLookupRes = await app.fetch(
-    new Request('http://localhost/api/ocr/lookup-plate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ plate: 'XYZ-7777', mode: 'ERRAND_OUT' }),
-    }),
-    env
-  );
-  assert.equal(missLookupRes.status, 200);
-  const missPayload = (await missLookupRes.json()) as { result: PlateScanResult };
-  assert.equal(missPayload.result.matched_vehicle, null);
-  assert.equal(missPayload.result.normalized_plate, 'XYZ 7777');
-
-  // Open trip on vehicle is surfaced during lookup
-  const driverRes = await app.fetch(
-    new Request('http://localhost/api/drivers', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ full_name: 'Lookup Driver', phone: '0772111222' }),
-    }),
-    env
-  );
-  assert.equal(driverRes.status, 201);
-  const createdDriver = ((await driverRes.json()) as { driver: Driver }).driver;
-
-  const tripOutRes = await app.fetch(
-    new Request('http://localhost/api/trips/out', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({
-        trip_type: 'HIRE',
-        vehicle_id: createdVehicle.id,
-        driver_id: createdDriver.id,
-        client_name: 'Lookup Client',
-        days_hired: 2,
-        mileage_out: 18500,
-        fuel_out: 'Full',
-        opening_checklist_by: 'Munyaradzi Muchineripi',
-        device_time: new Date().toISOString(),
-      }),
-    }),
-    env
-  );
-  assert.equal(tripOutRes.status, 201);
-
-  const inUseLookupRes = await app.fetch(
-    new Request('http://localhost/api/ocr/lookup-plate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ plate: 'AFX 4821', mode: 'HIRE_IN' }),
-    }),
-    env
-  );
-  assert.equal(inUseLookupRes.status, 200);
-  const inUsePayload = (await inUseLookupRes.json()) as { result: PlateScanResult };
-  assert.ok(inUsePayload.result.open_trip);
-  assert.equal(inUsePayload.result.open_trip.vehicle_id, createdVehicle.id);
-
-  // Verify plate_scans persisted all 3 lookups with tenant_id
-  const scanRows = await db
-    .prepare('SELECT tenant_id, source, matched_status, normalized_plate, mode FROM plate_scans ORDER BY id ASC')
-    .all<{ tenant_id: number; source: string; matched_status: string; normalized_plate: string; mode: string }>();
-  assert.equal(scanRows.results.length, 3);
-  assert.equal(scanRows.results[0].tenant_id, 1);
-  assert.equal(scanRows.results[0].source, 'MANUAL_LOOKUP');
-  assert.equal(scanRows.results[0].matched_status, 'MATCHED');
-  assert.equal(scanRows.results[1].matched_status, 'NOT_FOUND');
-  assert.equal(scanRows.results[2].mode, 'HIRE_IN');
-});
-
 test('Pre-existing database without tenant_id upgrades cleanly via schema.sql and ensureInitialSeed', async () => {
   resetSeedCacheForTests();
   const legacySql = `
@@ -834,7 +655,5 @@ test('Pre-existing database without tenant_id upgrades cleanly via schema.sql an
   assert.ok(userCols.results.some((c) => c.name === 'tenant_id'));
   const vehicleCols = await db.prepare('PRAGMA table_info(vehicles)').all<{ name: string }>();
   assert.ok(vehicleCols.results.some((c) => c.name === 'tenant_id'));
-  const scanCols = await db.prepare('PRAGMA table_info(plate_scans)').all<{ name: string }>();
-  assert.ok(scanCols.results.some((c) => c.name === 'tenant_id'));
 });
 

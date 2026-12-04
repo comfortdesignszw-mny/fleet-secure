@@ -110,15 +110,6 @@ export async function compressDashboardPhoto(file: Blob): Promise<string> {
   });
 }
 
-export async function compressPlatePhoto(file: Blob): Promise<string> {
-  return compressImageFileToDataUrl(file, {
-    maxDimension: 1280,
-    quality: 0.8,
-    preserveTransparency: false,
-    maxDataUrlLength: 480_000,
-  });
-}
-
 export async function compressCompanyLogo(file: Blob): Promise<string> {
   return compressImageFileToDataUrl(file, {
     maxDimension: 480,

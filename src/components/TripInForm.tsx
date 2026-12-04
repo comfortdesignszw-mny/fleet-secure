@@ -26,7 +26,6 @@ import {
   type AppSettings,
   type ChecklistSummary,
   type FuelLevel,
-  type PlateScanResult,
   type TripFlag,
   type TripSummary,
   type TripType,
@@ -34,7 +33,6 @@ import {
 } from '../shared/types';
 import { DashboardPhotoCapture } from './DashboardPhotoCapture';
 import { FuelGaugePicker } from './FuelGaugePicker';
-import { PlateScannerCard } from './PlateScannerCard';
 
 export interface TripReturnChecklistTarget {
   checklistId: number;
@@ -753,27 +751,6 @@ export const TripInForm: React.FC<TripInFormProps> = ({
           </div>
         ) : (
           <>
-            <PlateScannerCard
-              mode={tripType === 'HIRE' ? 'HIRE_IN' : 'ERRAND_IN'}
-              onMatchedVehicle={(res: PlateScanResult) => {
-                const match = openTrips.find(
-                  (t) =>
-                    (res.open_trip && t.id === res.open_trip.id) ||
-                    (res.matched_vehicle && t.vehicle_id === res.matched_vehicle.id)
-                );
-                if (match) {
-                  setSelectedTripId(String(match.id));
-                  setError(null);
-                } else if (res.matched_vehicle) {
-                  setError(
-                    `Scanned plate ${res.matched_vehicle.reg_number} does not have an ongoing ${
-                      tripType === 'HIRE' ? 'hire' : 'errand'
-                    } awaiting return.`
-                  );
-                }
-              }}
-            />
-
             <div>
               <label htmlFor="in-trip" className="block text-sm font-semibold text-blue-950">
                 Select Ongoing {tripType === 'HIRE' ? 'Hire' : 'Errand'}

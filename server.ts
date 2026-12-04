@@ -27,7 +27,6 @@ async function startServer() {
     APP_URL: process.env.APP_URL,
     RESEND_API_KEY: process.env.RESEND_API_KEY,
     EMAIL_FROM: process.env.EMAIL_FROM,
-    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
     ALLOW_PREVIEW_SIGNUP: process.env.ALLOW_PREVIEW_SIGNUP ?? 'true',
   };
 
