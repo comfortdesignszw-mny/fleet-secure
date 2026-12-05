@@ -9,7 +9,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { en } from '../i18n/en';
-import { api, ApiError, getCachedPublicBranding, type PublicBranding } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import type { UserPublic } from '../shared/types';
 import { AppFooter } from './AppFooter';
 import { LegalDocsModal, type LegalDocType } from './LegalDocsModal';
@@ -41,13 +41,6 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [legalDoc, setLegalDoc] = useState<LegalDocType | null>(null);
-  const [branding, setBranding] = useState<PublicBranding>(
-    () =>
-      getCachedPublicBranding() ?? {
-        company_name: en.appName,
-        company_logo: '',
-      }
-  );
 
   useEffect(() => {
     let active = true;
@@ -64,14 +57,6 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
           setPreviewEnabled(false);
           setLoadDemoData(false);
         }
-      });
-    api
-      .getPublicBranding()
-      .then((res) => {
-        if (active) setBranding(res);
-      })
-      .catch(() => {
-        // Keep cached/default branding when offline
       });
     return () => {
       active = false;
@@ -155,17 +140,16 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
       <div className="relative mx-auto w-full max-w-md flex items-center justify-between">
         <div className="flex items-center gap-3 min-w-0">
           <img
-            src={branding.company_logo || '/pwa-192x192.png'}
-            alt={`${branding.company_name || en.appName} logo`}
-            referrerPolicy="no-referrer"
+            src="/pwa-192x192.png"
+            alt={`${en.appName} logo`}
             className="h-11 w-11 rounded-xl bg-white shadow-md shadow-cyan-500/25 object-contain ring-1 ring-blue-200/80 shrink-0"
           />
           <div className="min-w-0">
             <span className="font-display text-lg font-bold tracking-tight text-blue-950 block leading-none truncate">
-              {branding.company_name || en.appName}
+              {en.appName}
             </span>
             <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-700">
-               Fleet Trips, Records and Tracking System
+              Fleet Trips, Records and Tracking System
             </span>
           </div>
         </div>

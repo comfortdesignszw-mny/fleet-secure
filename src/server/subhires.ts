@@ -131,11 +131,11 @@ export const SUBHIRE_LIST_SELECT = `
     chk.hirer_type AS checklist_hirer_type,
     chk.status AS checklist_status
   FROM subhire_receipts sr
-  JOIN vehicles v ON v.id = sr.vehicle_id
-  JOIN users u ON u.id = sr.created_by
-  LEFT JOIN users ru ON ru.id = sr.released_by
-  LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.status = 'OPEN'
-  LEFT JOIN checklists chk ON chk.id = sr.checklist_id AND chk.deleted_at IS NULL
+  JOIN vehicles v ON v.id = sr.vehicle_id AND v.tenant_id = sr.tenant_id
+  JOIN users u ON u.id = sr.created_by AND u.tenant_id = sr.tenant_id
+  LEFT JOIN users ru ON ru.id = sr.released_by AND ru.tenant_id = sr.tenant_id
+  LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.tenant_id = sr.tenant_id AND ot.status = 'OPEN'
+  LEFT JOIN checklists chk ON chk.id = sr.checklist_id AND chk.tenant_id = sr.tenant_id AND chk.deleted_at IS NULL
 `;
 
 const SUBHIRE_SELECT = `
@@ -153,11 +153,11 @@ const SUBHIRE_SELECT = `
     chk.hirer_type AS checklist_hirer_type,
     chk.status AS checklist_status
   FROM subhire_receipts sr
-  JOIN vehicles v ON v.id = sr.vehicle_id
-  JOIN users u ON u.id = sr.created_by
-  LEFT JOIN users ru ON ru.id = sr.released_by
-  LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.status = 'OPEN'
-  LEFT JOIN checklists chk ON chk.id = sr.checklist_id AND chk.deleted_at IS NULL
+  JOIN vehicles v ON v.id = sr.vehicle_id AND v.tenant_id = sr.tenant_id
+  JOIN users u ON u.id = sr.created_by AND u.tenant_id = sr.tenant_id
+  LEFT JOIN users ru ON ru.id = sr.released_by AND ru.tenant_id = sr.tenant_id
+  LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.tenant_id = sr.tenant_id AND ot.status = 'OPEN'
+  LEFT JOIN checklists chk ON chk.id = sr.checklist_id AND chk.tenant_id = sr.tenant_id AND chk.deleted_at IS NULL
 `;
 
 export function registerSubhireRoutes(

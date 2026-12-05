@@ -154,8 +154,8 @@ const LOG_SELECT_SQL = `
     v.make_model,
     u.full_name AS created_by_name
   FROM vehicle_maintenance_logs l
-  JOIN vehicles v ON v.id = l.vehicle_id
-  LEFT JOIN users u ON u.id = l.created_by
+  JOIN vehicles v ON v.id = l.vehicle_id AND v.tenant_id = l.tenant_id
+  LEFT JOIN users u ON u.id = l.created_by AND u.tenant_id = l.tenant_id
 `;
 
 const GARAGE_SELECT_SQL = `
@@ -166,9 +166,9 @@ const GARAGE_SELECT_SQL = `
     ru.full_name AS requested_by_name,
     au.full_name AS approved_by_name
   FROM garage_visits g
-  JOIN vehicles v ON v.id = g.vehicle_id
-  LEFT JOIN users ru ON ru.id = g.requested_by
-  LEFT JOIN users au ON au.id = g.approved_by
+  JOIN vehicles v ON v.id = g.vehicle_id AND v.tenant_id = g.tenant_id
+  LEFT JOIN users ru ON ru.id = g.requested_by AND ru.tenant_id = g.tenant_id
+  LEFT JOIN users au ON au.id = g.approved_by AND au.tenant_id = g.tenant_id
 `;
 
 const PARTS_LIST_SELECT_SQL = `
@@ -182,9 +182,9 @@ const PARTS_LIST_SELECT_SQL = `
     ru.full_name AS requested_by_name,
     au.full_name AS authorized_by_name
   FROM parts_purchase_requests p
-  JOIN vehicles v ON v.id = p.vehicle_id
-  LEFT JOIN users ru ON ru.id = p.requested_by
-  LEFT JOIN users au ON au.id = p.authorized_by
+  JOIN vehicles v ON v.id = p.vehicle_id AND v.tenant_id = p.tenant_id
+  LEFT JOIN users ru ON ru.id = p.requested_by AND ru.tenant_id = p.tenant_id
+  LEFT JOIN users au ON au.id = p.authorized_by AND au.tenant_id = p.tenant_id
 `;
 
 export function registerMaintenanceRoutes(

@@ -115,8 +115,22 @@ async function loadSettings(db: D1DatabaseLike, tenantId = 1): Promise<AppSettin
     .bind(tenantId)
     .all<{ key: string; value: string }>();
   const merged: Record<string, string> = { ...DEFAULT_SETTINGS };
+  let hasNameRow = false;
+  let hasLogoRow = false;
   for (const row of results) {
     merged[row.key] = row.value;
+    if (row.key === 'company_name') hasNameRow = true;
+    if (row.key === 'company_logo') hasLogoRow = true;
+  }
+  if (!hasNameRow || !hasLogoRow) {
+    const tRow = await db
+      .prepare('SELECT name, logo_data_url FROM tenants WHERE id = ?')
+      .bind(tenantId)
+      .first<{ name: string; logo_data_url: string }>();
+    if (tRow) {
+      if (!hasNameRow && tRow.name) merged.company_name = tRow.name;
+      if (!hasLogoRow && tRow.logo_data_url) merged.company_logo = tRow.logo_data_url;
+    }
   }
   return merged as unknown as AppSettings;
 }

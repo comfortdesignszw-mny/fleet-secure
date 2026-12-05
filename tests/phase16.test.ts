@@ -102,9 +102,21 @@ test('Company logo upload, public branding, tenant sync, and report preview inte
   );
   assert.equal(updateRes.status, 200);
 
-  // Public branding reflects updated name and logo without authentication
-  const brandingRes = await app.fetch(
+  // Unauthenticated public branding always returns universal Fleet Secure branding (never leaks a tenant)
+  const anonBrandingRes = await app.fetch(
     new Request('http://localhost/api/public/branding'),
+    env
+  );
+  assert.equal(anonBrandingRes.status, 200);
+  const anonBranding = (await anonBrandingRes.json()) as { company_name: string; company_logo: string };
+  assert.equal(anonBranding.company_name, 'Fleet Secure');
+  assert.equal(anonBranding.company_logo, '');
+
+  // Authenticated branding reflects the logged-in tenant's updated name and logo
+  const brandingRes = await app.fetch(
+    new Request('http://localhost/api/public/branding', {
+      headers: { Cookie: adminCookie },
+    }),
     env
   );
   assert.equal(brandingRes.status, 200);
@@ -144,7 +156,12 @@ test('Company logo upload, public branding, tenant sync, and report preview inte
   );
   assert.equal(clearRes.status, 200);
   const clearedBranding = (await (
-    await app.fetch(new Request('http://localhost/api/public/branding'), env)
+    await app.fetch(
+      new Request('http://localhost/api/public/branding', {
+        headers: { Cookie: adminCookie },
+      }),
+      env
+    )
   ).json()) as { company_logo: string };
   assert.equal(clearedBranding.company_logo, '');
 });

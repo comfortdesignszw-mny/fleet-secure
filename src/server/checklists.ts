@@ -327,8 +327,22 @@ async function getSettingsMap(db: D1DatabaseLike, tenantId = 1): Promise<AppSett
     .bind(tenantId)
     .all<{ key: string; value: string }>();
   const merged: Record<string, string> = { ...DEFAULT_SETTINGS };
+  let hasNameRow = false;
+  let hasLogoRow = false;
   for (const row of results) {
     merged[row.key] = row.value;
+    if (row.key === 'company_name') hasNameRow = true;
+    if (row.key === 'company_logo') hasLogoRow = true;
+  }
+  if (!hasNameRow || !hasLogoRow) {
+    const tRow = await db
+      .prepare('SELECT name, logo_data_url FROM tenants WHERE id = ?')
+      .bind(tenantId)
+      .first<{ name: string; logo_data_url: string }>();
+    if (tRow) {
+      if (!hasNameRow && tRow.name) merged.company_name = tRow.name;
+      if (!hasLogoRow && tRow.logo_data_url) merged.company_logo = tRow.logo_data_url;
+    }
   }
   return merged as unknown as AppSettings;
 }
@@ -343,8 +357,8 @@ export const CHECKLIST_LIST_SELECT = `
     cu.full_name AS created_by_name,
     ru.full_name AS returned_by_name
   FROM checklists c
-  LEFT JOIN users cu ON cu.id = c.created_by
-  LEFT JOIN users ru ON ru.id = c.returned_by
+  LEFT JOIN users cu ON cu.id = c.created_by AND cu.tenant_id = c.tenant_id
+  LEFT JOIN users ru ON ru.id = c.returned_by AND ru.tenant_id = c.tenant_id
 `;
 
 async function fetchChecklistDetail(
@@ -356,8 +370,8 @@ async function fetchChecklistDetail(
     .prepare(
       `SELECT c.*, cu.full_name AS created_by_name, ru.full_name AS returned_by_name
        FROM checklists c
-       LEFT JOIN users cu ON cu.id = c.created_by
-       LEFT JOIN users ru ON ru.id = c.returned_by
+       LEFT JOIN users cu ON cu.id = c.created_by AND cu.tenant_id = c.tenant_id
+       LEFT JOIN users ru ON ru.id = c.returned_by AND ru.tenant_id = c.tenant_id
        WHERE c.id = ? AND c.tenant_id = ? AND c.deleted_at IS NULL`
     )
     .bind(checklistId, tenantId)

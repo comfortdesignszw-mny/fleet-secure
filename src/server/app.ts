@@ -16,6 +16,7 @@ import { registerDashboardRoutes } from './dashboard';
 import { registerDirectoryRoutes } from './directories';
 import {
   ensureInitialSeed,
+  ensureSettingsCompositePrimaryKey,
   ensureUsersRoleConstraintAllowsFleetManager,
   seedDefaultChecklistTemplates,
   seedPreviewDemoData,
@@ -423,7 +424,6 @@ export function createApp() {
   });
 
   app.get('/public/branding', async (c) => {
-    let tenantId = 1;
     const token = getRequestSessionToken(c);
     if (token) {
       const payload = await verifySession(token, getSessionSecret(c.env));
@@ -434,28 +434,47 @@ export function createApp() {
         )
           .bind(payload.uid)
           .first<{ tenant_id: number }>();
-        if (uRow?.tenant_id) {
-          tenantId = Number(uRow.tenant_id);
+        if (uRow?.tenant_id && (payload.tid === undefined || Number(uRow.tenant_id) === payload.tid)) {
+          const settings = await getAllSettings(c.env.DB, Number(uRow.tenant_id));
+          return c.json({
+            company_name: settings.company_name,
+            company_logo: settings.company_logo || '',
+          });
         }
       }
     }
-    const settings = await getAllSettings(c.env.DB, tenantId);
     return c.json({
-      company_name: settings.company_name,
-      company_logo: settings.company_logo || '',
+      company_name: 'Fleet Secure',
+      company_logo: '',
     });
   });
 
   // ---------------- MULTI-TENANT ADMIN SIGNUP & PREVIEW SANDBOX ----------------
   app.get('/auth/preview-status', async (c) => {
     const previewSignupEnabled = c.env.ALLOW_PREVIEW_SIGNUP === 'true';
-    let tenantId = 1;
     const token = getRequestSessionToken(c);
+    let tenantId: number | null = null;
     if (token) {
       const payload = await verifySession(token, getSessionSecret(c.env));
-      if (payload?.tid) {
-        tenantId = payload.tid;
+      if (payload?.uid) {
+        const uRow = await c.env.DB.prepare(
+          `SELECT u.tenant_id FROM users u JOIN tenants t ON t.id = u.tenant_id
+           WHERE u.id = ? AND u.active = 1 AND t.active = 1`
+        )
+          .bind(payload.uid)
+          .first<{ tenant_id: number }>();
+        if (uRow?.tenant_id && (payload.tid === undefined || Number(uRow.tenant_id) === payload.tid)) {
+          tenantId = Number(uRow.tenant_id);
+        }
       }
+    }
+    if (!tenantId) {
+      return c.json({
+        previewSignupEnabled,
+        vehicleCount: 0,
+        driverCount: 0,
+        tripCount: 0,
+      });
     }
     const [vRow, dRow, tRow] = await Promise.all([
       c.env.DB.prepare('SELECT COUNT(*) as cnt FROM vehicles WHERE tenant_id = ?')
@@ -546,98 +565,117 @@ export function createApp() {
       .run();
     const newTenantId = Number(tenantRes.meta.last_row_id);
 
-    await seedTenantDefaultSettings(c.env.DB, newTenantId, companyName);
-    await seedDefaultChecklistTemplates(c.env.DB, newTenantId);
+    try {
+      await seedTenantDefaultSettings(c.env.DB, newTenantId, companyName);
+      await seedDefaultChecklistTemplates(c.env.DB, newTenantId);
 
-    const pinHash = await hashPin(pin);
-    const res = await c.env.DB.prepare(
-      `INSERT INTO users (tenant_id, username, full_name, role, pin_hash, active, must_change_pin)
-       VALUES (?, ?, ?, 'ADMIN', ?, 1, 0)`
-    )
-      .bind(newTenantId, username, fullName, pinHash)
-      .run();
+      const pinHash = await hashPin(pin);
+      const res = await c.env.DB.prepare(
+        `INSERT INTO users (tenant_id, username, full_name, role, pin_hash, active, must_change_pin)
+         VALUES (?, ?, ?, 'ADMIN', ?, 1, 0)`
+      )
+        .bind(newTenantId, username, fullName, pinHash)
+        .run();
 
-    const newId = res.meta.last_row_id;
+      const newId = res.meta.last_row_id;
 
-    await c.env.DB.prepare(
-      `INSERT INTO notification_recipients (tenant_id, user_id, channel, destination, active)
-       VALUES (?, ?, 'IN_APP', '', 1)`
-    )
-      .bind(newTenantId, newId)
-      .run();
+      await c.env.DB.prepare(
+        `INSERT INTO notification_recipients (tenant_id, user_id, channel, destination, active)
+         VALUES (?, ?, 'IN_APP', '', 1)`
+      )
+        .bind(newTenantId, newId)
+        .run();
 
-    const createdRow = await c.env.DB.prepare(
-      'SELECT id, tenant_id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ?'
-    )
-      .bind(newId)
-      .first<Record<string, unknown>>();
-    const user = mapUserRow(createdRow!);
+      const createdRow = await c.env.DB.prepare(
+        'SELECT id, tenant_id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ?'
+      )
+        .bind(newId)
+        .first<Record<string, unknown>>();
+      const user = mapUserRow(createdRow!);
 
-    const ip = getClientIp(c);
-    const ua = getUserAgent(c);
+      const ip = getClientIp(c);
+      const ua = getUserAgent(c);
 
-    await recordAudit(c.env.DB, {
-      tenantId: newTenantId,
-      userId: user.id,
-      username: user.username,
-      userRole: user.role,
-      action: 'AUTH_TENANT_ADMIN_SIGNUP',
-      entity: 'tenants',
-      entityId: newTenantId,
-      newValue: {
-        tenant_id: newTenantId,
-        company_name: companyName,
-        slug: tenantSlug,
+      await recordAudit(c.env.DB, {
+        tenantId: newTenantId,
+        userId: user.id,
         username: user.username,
-        full_name: user.full_name,
-        role: 'ADMIN',
-      },
-      ip,
-      userAgent: ua,
-    });
-
-    let demoSeeded: DemoSeedCounts | null = null;
-    if (loadDemoData) {
-      demoSeeded = await seedPreviewDemoData(c.env.DB, user.id, newTenantId);
-      if (
-        demoSeeded.vehiclesAdded > 0 ||
-        demoSeeded.driversAdded > 0 ||
-        demoSeeded.tripsAdded > 0
-      ) {
-        await recordAudit(c.env.DB, {
-          tenantId: newTenantId,
-          userId: user.id,
+        userRole: user.role,
+        action: 'AUTH_TENANT_ADMIN_SIGNUP',
+        entity: 'tenants',
+        entityId: newTenantId,
+        newValue: {
+          tenant_id: newTenantId,
+          company_name: companyName,
+          slug: tenantSlug,
           username: user.username,
-          userRole: user.role,
-          action: 'PREVIEW_DEMO_SEEDED',
-          entity: 'system',
-          entityId: 'demo',
-          newValue: demoSeeded,
-          ip,
-          userAgent: ua,
-        });
+          full_name: user.full_name,
+          role: 'ADMIN',
+        },
+        ip,
+        userAgent: ua,
+      });
+
+      let demoSeeded: DemoSeedCounts | null = null;
+      if (loadDemoData) {
+        demoSeeded = await seedPreviewDemoData(c.env.DB, user.id, newTenantId);
+        if (
+          demoSeeded.vehiclesAdded > 0 ||
+          demoSeeded.driversAdded > 0 ||
+          demoSeeded.tripsAdded > 0
+        ) {
+          await recordAudit(c.env.DB, {
+            tenantId: newTenantId,
+            userId: user.id,
+            username: user.username,
+            userRole: user.role,
+            action: 'PREVIEW_DEMO_SEEDED',
+            entity: 'system',
+            entityId: 'demo',
+            newValue: demoSeeded,
+            ip,
+            userAgent: ua,
+          });
+        }
       }
+
+      const token = await signSession(
+        { id: user.id, tenant_id: user.tenant_id, username: user.username, role: user.role },
+        getSessionSecret(c.env)
+      );
+
+      setCookie(c, SESSION_COOKIE, token, {
+        ...getSessionCookieOptions(c),
+        maxAge: 60 * 60 * 12,
+      });
+
+      return c.json(
+        {
+          user,
+          tenant: { id: newTenantId, slug: tenantSlug, name: companyName },
+          demoSeeded,
+          sessionToken: token,
+        },
+        201
+      );
+    } catch (signupErr) {
+      try {
+        await c.env.DB.prepare('DELETE FROM notification_recipients WHERE tenant_id = ?').bind(newTenantId).run();
+        await c.env.DB.prepare('DELETE FROM trip_in WHERE trip_id IN (SELECT id FROM trips WHERE tenant_id = ?)').bind(newTenantId).run();
+        await c.env.DB.prepare('DELETE FROM trip_out WHERE trip_id IN (SELECT id FROM trips WHERE tenant_id = ?)').bind(newTenantId).run();
+        await c.env.DB.prepare('DELETE FROM trips WHERE tenant_id = ?').bind(newTenantId).run();
+        await c.env.DB.prepare('DELETE FROM drivers WHERE tenant_id = ?').bind(newTenantId).run();
+        await c.env.DB.prepare('DELETE FROM vehicles WHERE tenant_id = ?').bind(newTenantId).run();
+        await c.env.DB.prepare('DELETE FROM audit_log WHERE tenant_id = ?').bind(newTenantId).run();
+        await c.env.DB.prepare('DELETE FROM users WHERE tenant_id = ?').bind(newTenantId).run();
+        await c.env.DB.prepare('DELETE FROM checklist_item_templates WHERE tenant_id = ?').bind(newTenantId).run();
+        await c.env.DB.prepare('DELETE FROM settings WHERE tenant_id = ?').bind(newTenantId).run();
+        await c.env.DB.prepare('DELETE FROM tenants WHERE id = ?').bind(newTenantId).run();
+      } catch (cleanupErr) {
+        console.error('Failed to roll back partial tenant signup:', cleanupErr);
+      }
+      throw signupErr;
     }
-
-    const token = await signSession(
-      { id: user.id, tenant_id: user.tenant_id, username: user.username, role: user.role },
-      getSessionSecret(c.env)
-    );
-
-    setCookie(c, SESSION_COOKIE, token, {
-      ...getSessionCookieOptions(c),
-      maxAge: 60 * 60 * 12,
-    });
-
-    return c.json(
-      {
-        user,
-        tenant: { id: newTenantId, slug: tenantSlug, name: companyName },
-        demoSeeded,
-        sessionToken: token,
-      },
-      201
-    );
   });
 
   app.post('/demo/seed', requireAuth, requirePinChanged(), requireRole(['ADMIN']), async (c) => {
@@ -1012,6 +1050,8 @@ export function createApp() {
       }
       updates[key] = val;
     }
+
+    await ensureSettingsCompositePrimaryKey(c.env.DB);
 
     for (const [key, value] of Object.entries(updates)) {
       await c.env.DB.prepare(
@@ -1422,11 +1462,15 @@ export function createApp() {
       }
 
       const historyCounts = await Promise.all([
-        c.env.DB.prepare('SELECT COUNT(*) as cnt FROM trip_out WHERE recorded_by = ?')
-          .bind(targetId)
+        c.env.DB.prepare(
+          `SELECT COUNT(*) as cnt FROM trip_out tout JOIN trips t ON t.id = tout.trip_id WHERE tout.recorded_by = ? AND t.tenant_id = ?`
+        )
+          .bind(targetId, actor.tenant_id)
           .first<{ cnt: number }>(),
-        c.env.DB.prepare('SELECT COUNT(*) as cnt FROM trip_in WHERE recorded_by = ?')
-          .bind(targetId)
+        c.env.DB.prepare(
+          `SELECT COUNT(*) as cnt FROM trip_in tin JOIN trips t ON t.id = tin.trip_id WHERE tin.recorded_by = ? AND t.tenant_id = ?`
+        )
+          .bind(targetId, actor.tenant_id)
           .first<{ cnt: number }>(),
         c.env.DB.prepare('SELECT COUNT(*) as cnt FROM corrections WHERE corrected_by = ? AND tenant_id = ?')
           .bind(targetId, actor.tenant_id)

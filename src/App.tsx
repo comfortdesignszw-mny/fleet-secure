@@ -722,9 +722,17 @@ export default function App() {
             referrerPolicy="no-referrer"
             className="h-9 w-9 rounded-xl bg-white shadow-sm shadow-cyan-500/30 object-contain shrink-0 ring-1 ring-blue-200/80"
           />
-          <span className="font-display text-lg font-bold tracking-tight text-blue-950 truncate">
-            {en.appName}
-          </span>
+          <div className="min-w-0">
+            <span className="font-display text-base font-bold tracking-tight text-blue-950 block leading-tight truncate">
+              {settings.company_name || en.appName}
+            </span>
+            {settings.company_name &&
+              settings.company_name.trim().toLowerCase() !== en.appName.toLowerCase() && (
+                <span className="text-[11px] font-medium text-cyan-700 block leading-tight truncate">
+                  {en.appName}
+                </span>
+              )}
+          </div>
         </div>
 
         <nav className="flex-1 space-y-1.5 p-3" aria-label="Main navigation">
@@ -806,7 +814,7 @@ export default function App() {
                 className="h-7 w-7 rounded-lg bg-white shadow-xs object-contain shrink-0 ring-1 ring-blue-200/80"
               />
               <span className="font-display text-base font-bold text-blue-950 truncate">
-                {en.appName}
+                {settings.company_name || en.appName}
               </span>
             </div>
             <span className="hidden md:inline text-sm font-medium text-blue-700/80 truncate">
@@ -955,14 +963,16 @@ export default function App() {
             />
             <div className="relative z-10 flex w-72 max-w-[85vw] flex-col bg-white shadow-xl border-r border-blue-100">
               <div className="flex h-14 items-center justify-between border-b border-blue-100 px-4">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 min-w-0">
                   <img
                     src={settings.company_logo || '/pwa-192x192.png'}
                     alt={`${settings.company_name || en.appName} logo`}
                     referrerPolicy="no-referrer"
                     className="h-8 w-8 rounded-lg bg-white shadow-xs object-contain shrink-0 ring-1 ring-blue-200/80"
                   />
-                  <span className="font-display text-lg font-bold text-blue-950">{en.appName}</span>
+                  <span className="font-display text-base font-bold text-blue-950 truncate">
+                    {settings.company_name || en.appName}
+                  </span>
                 </div>
                 <button
                   type="button"

@@ -402,14 +402,14 @@ export function registerDirectoryRoutes(
          tout.out_at, tout.mileage_out,
          tin.in_at, tin.mileage_in, tin.total_mileage
        FROM trips t
-       JOIN drivers d ON d.id = t.driver_id
+       JOIN drivers d ON d.id = t.driver_id AND d.tenant_id = t.tenant_id
        LEFT JOIN trip_out tout ON tout.trip_id = t.id
        LEFT JOIN trip_in tin ON tin.trip_id = t.id
        LEFT JOIN checklists chk ON chk.id = COALESCE(t.checklist_id, (
          SELECT c2.id FROM checklists c2
          WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL
          ORDER BY c2.id DESC LIMIT 1
-       )) AND chk.deleted_at IS NULL
+       )) AND chk.tenant_id = t.tenant_id AND chk.deleted_at IS NULL
        WHERE t.vehicle_id = ? AND t.tenant_id = ?
        ORDER BY t.id DESC
        LIMIT 30`
@@ -1168,14 +1168,14 @@ export function registerDirectoryRoutes(
          tout.out_at,
          tin.in_at, tin.total_mileage
        FROM trips t
-       JOIN vehicles v ON v.id = t.vehicle_id
+       JOIN vehicles v ON v.id = t.vehicle_id AND v.tenant_id = t.tenant_id
        LEFT JOIN trip_out tout ON tout.trip_id = t.id
        LEFT JOIN trip_in tin ON tin.trip_id = t.id
        LEFT JOIN checklists chk ON chk.id = COALESCE(t.checklist_id, (
          SELECT c2.id FROM checklists c2
          WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL
          ORDER BY c2.id DESC LIMIT 1
-       )) AND chk.deleted_at IS NULL
+       )) AND chk.tenant_id = t.tenant_id AND chk.deleted_at IS NULL
        WHERE t.driver_id = ? AND t.tenant_id = ?
        ORDER BY t.id DESC
        LIMIT 30`

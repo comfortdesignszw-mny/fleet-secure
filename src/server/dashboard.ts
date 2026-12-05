@@ -73,7 +73,7 @@ export function registerDashboardRoutes(
       `SELECT v.id, v.reg_number, v.make_model, v.vehicle_type, v.vehicle_class, v.condition, v.active,
               ot.id AS open_trip_id, ot.trip_type AS open_trip_type
        FROM vehicles v
-       LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.status = 'OPEN'
+       LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.tenant_id = v.tenant_id AND ot.status = 'OPEN'
        WHERE v.tenant_id = ? AND v.active = 1`
     )
       .bind(tenantId)
@@ -109,8 +109,8 @@ export function registerDashboardRoutes(
          tout.out_at, tout.mileage_out, tout.fuel_out, tout.flags AS out_flags,
          tin.in_at, tin.mileage_in, tin.fuel_in, tin.total_mileage, tin.est_fuel_litres, tin.gauge_fuel_litres, tin.flags AS in_flags
        FROM trips t
-       JOIN vehicles v ON v.id = t.vehicle_id
-       JOIN drivers d ON d.id = t.driver_id
+       JOIN vehicles v ON v.id = t.vehicle_id AND v.tenant_id = t.tenant_id
+       JOIN drivers d ON d.id = t.driver_id AND d.tenant_id = t.tenant_id
        JOIN trip_out tout ON tout.trip_id = t.id
        LEFT JOIN trip_in tin ON tin.trip_id = t.id
        WHERE t.tenant_id = ?

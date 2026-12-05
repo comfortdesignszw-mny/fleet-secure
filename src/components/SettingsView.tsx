@@ -1091,7 +1091,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="min-w-0 space-y-1">
                       <div className="text-sm font-semibold text-blue-950">Company Brand Logo</div>
                       <p className="text-xs text-slate-600 leading-relaxed">
-                        Drag &amp; drop an image here or browse from your device. Automatically optimized &amp; synced to the cloud database for the sign-in screen, header, checklists, and exported reports.
+                        Drag &amp; drop an image here or browse from your device. Automatically optimized &amp; synced to the cloud database for the app header, checklists, and exported reports.
                       </p>
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs pt-0.5">
                         {logoSyncState === 'processing' && (

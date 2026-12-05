@@ -56,8 +56,22 @@ async function loadSettings(db: D1DatabaseLike, tenantId: number): Promise<AppSe
     .bind(tenantId)
     .all<{ key: string; value: string }>();
   const merged: Record<string, string> = { ...DEFAULT_SETTINGS };
+  let hasNameRow = false;
+  let hasLogoRow = false;
   for (const row of results) {
     merged[row.key] = row.value;
+    if (row.key === 'company_name') hasNameRow = true;
+    if (row.key === 'company_logo') hasLogoRow = true;
+  }
+  if (!hasNameRow || !hasLogoRow) {
+    const tRow = await db
+      .prepare('SELECT name, logo_data_url FROM tenants WHERE id = ?')
+      .bind(tenantId)
+      .first<{ name: string; logo_data_url: string }>();
+    if (tRow) {
+      if (!hasNameRow && tRow.name) merged.company_name = tRow.name;
+      if (!hasLogoRow && tRow.logo_data_url) merged.company_logo = tRow.logo_data_url;
+    }
   }
   return merged as unknown as AppSettings;
 }
@@ -115,7 +129,7 @@ async function buildReportDataset(
         t.id, t.trip_type, t.status, t.client_name, t.destination, t.reason, t.days_hired, t.expected_return_date,
         COALESCE(t.checklist_id, (
           SELECT c2.id FROM checklists c2
-          WHERE c2.trip_id = t.id AND c2.deleted_at IS NULL
+          WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL
           ORDER BY c2.id DESC LIMIT 1
         )) AS effective_checklist_id,
         chk.status AS checklist_status,
@@ -123,17 +137,17 @@ async function buildReportDataset(
         d.full_name AS driver_name,
         tout.out_at, tout.mileage_out, tout.fuel_out, tout.flags AS out_flags,
         tin.in_at, tin.mileage_in, tin.fuel_in, tin.total_mileage, tin.est_fuel_litres, tin.gauge_fuel_litres, tin.flags AS in_flags,
-        (SELECT COUNT(*) FROM corrections c WHERE c.target_id = t.id AND c.target_table IN ('trips','trip_out','trip_in')) AS correction_count
+        (SELECT COUNT(*) FROM corrections c WHERE c.target_id = t.id AND c.tenant_id = t.tenant_id AND c.target_table IN ('trips','trip_out','trip_in')) AS correction_count
       FROM trips t
-      JOIN vehicles v ON v.id = t.vehicle_id
-      JOIN drivers d ON d.id = t.driver_id
+      JOIN vehicles v ON v.id = t.vehicle_id AND v.tenant_id = t.tenant_id
+      JOIN drivers d ON d.id = t.driver_id AND d.tenant_id = t.tenant_id
       JOIN trip_out tout ON tout.trip_id = t.id
       LEFT JOIN trip_in tin ON tin.trip_id = t.id
       LEFT JOIN checklists chk ON chk.id = COALESCE(t.checklist_id, (
         SELECT c2.id FROM checklists c2
         WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL
         ORDER BY c2.id DESC LIMIT 1
-      )) AND chk.deleted_at IS NULL
+      )) AND chk.tenant_id = t.tenant_id AND chk.deleted_at IS NULL
       WHERE t.tenant_id = ?
     `;
     const params: unknown[] = [tenantId];
@@ -250,7 +264,7 @@ async function buildReportDataset(
                  FROM trips t JOIN trip_in tin ON tin.trip_id = t.id
                  WHERE t.vehicle_id = v.id AND t.tenant_id = v.tenant_id) AS total_trip_mileage
          FROM vehicles v
-         LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.status = 'OPEN'
+         LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.tenant_id = v.tenant_id AND ot.status = 'OPEN'
          WHERE v.tenant_id = ?
          ORDER BY v.active DESC, v.reg_number ASC`
       )
@@ -308,7 +322,7 @@ async function buildReportDataset(
                 ot.trip_type AS open_trip_type,
                 (SELECT COUNT(*) FROM trips t WHERE t.driver_id = d.id AND t.tenant_id = d.tenant_id) AS trip_count
          FROM drivers d
-         LEFT JOIN trips ot ON ot.driver_id = d.id AND ot.status = 'OPEN'
+         LEFT JOIN trips ot ON ot.driver_id = d.id AND ot.tenant_id = d.tenant_id AND ot.status = 'OPEN'
          WHERE d.tenant_id = ?
          ORDER BY d.active DESC, d.full_name ASC`
       )
@@ -369,8 +383,8 @@ async function buildReportDataset(
       .prepare(
         `SELECT c.*, cu.full_name AS created_by_name, ru.full_name AS returned_by_name
          FROM checklists c
-         LEFT JOIN users cu ON cu.id = c.created_by
-         LEFT JOIN users ru ON ru.id = c.returned_by
+         LEFT JOIN users cu ON cu.id = c.created_by AND cu.tenant_id = c.tenant_id
+         LEFT JOIN users ru ON ru.id = c.returned_by AND ru.tenant_id = c.tenant_id
          WHERE c.tenant_id = ? AND c.deleted_at IS NULL
          ORDER BY c.id DESC`
       )

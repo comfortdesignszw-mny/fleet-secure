@@ -205,6 +205,7 @@ export function clearCachedSession(): void {
   setSessionToken(null);
   setCachedUser(null);
   setCachedSettings(null);
+  setCachedPublicBranding(null);
   clearTenantCachesAndDrafts();
 }
 
@@ -327,10 +328,15 @@ export const api = {
     ),
 
   login: async (username: string, pin: string) => {
+    const prev = getCachedUser();
     const res = await request<{ user: UserPublic; sessionToken?: string }>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, pin }),
     });
+    if (!prev || computeCacheScope(prev) !== computeCacheScope(res.user)) {
+      setCachedSettings(null);
+      setCachedPublicBranding(null);
+    }
     if (res.sessionToken) setSessionToken(res.sessionToken);
     setCachedUser(res.user);
     return res;

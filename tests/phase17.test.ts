@@ -805,3 +805,195 @@ test('Company logo immediate partial PUT persists to DB across app restarts and 
   assert.equal(checkAStillIntact.company_logo, TINY_PNG);
 });
 
+function wrapStrictD1(inner: LocalD1Adapter) {
+  const assertNoForbiddenPragma = (sql: string) => {
+    if (/pragma\s+foreign_keys\s*=\s*off/i.test(sql)) {
+      throw new Error('D1_ERROR: not authorized: PRAGMA foreign_keys = OFF');
+    }
+  };
+  return new Proxy(inner, {
+    get(target, prop, receiver) {
+      if (prop === 'exec') {
+        return async (sql: string) => {
+          assertNoForbiddenPragma(sql);
+          return target.exec(sql);
+        };
+      }
+      if (prop === 'prepare') {
+        return (sql: string) => {
+          assertNoForbiddenPragma(sql);
+          return target.prepare(sql);
+        };
+      }
+      if (prop === 'batch') {
+        return async (statements: Array<{ _sql?: string }>) => {
+          for (const st of statements) {
+            if (typeof st?._sql === 'string') {
+              assertNoForbiddenPragma(st._sql);
+            }
+          }
+          return target.batch(statements as Parameters<LocalD1Adapter['batch']>[0]);
+        };
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+}
+
+test('Upgrading legacy single-tenant DB under strict D1 PRAGMA rules succeeds and fixes settings/tenant creation 500 errors', async () => {
+  resetSeedCacheForTests();
+  const migrationFiles = [
+    'migrations/0001_init.sql',
+    'migrations/0002_driver_docs_optional_licence.sql',
+    'migrations/0003_fleet_manager_and_maintenance.sql',
+    'migrations/0004_driver_credentials_and_checklists.sql',
+  ];
+  const rawLegacyDb = new LocalD1Adapter(':memory:');
+  for (const relPath of migrationFiles) {
+    const sql = fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf-8');
+    await rawLegacyDb.exec(sql);
+  }
+  const strictDb = wrapStrictD1(rawLegacyDb);
+  const env: AppEnv = {
+    DB: strictDb,
+    SESSION_SECRET: 'strict-d1-test-secret-0123456789abc',
+    INITIAL_ADMIN_USERNAME: 'admin',
+    INITIAL_ADMIN_PIN: '1234',
+    INITIAL_ADMIN_NAME: 'Initial Admin',
+    ALLOW_PREVIEW_SIGNUP: 'true',
+  };
+
+  await ensureInitialSeed(strictDb, env);
+  const app = createApp();
+
+  // Tenant 1 logs in and saves company details & logo (would previously 500 due to PK(key) instead of PK(tenant_id, key))
+  const admin1Cookie = await loginAndChangePin(app, env, 'admin', '1234', '9999');
+  const save1Res = await app.fetch(
+    new Request('http://localhost/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: admin1Cookie },
+      body: JSON.stringify({
+        company_name: 'Legacy Upgraded Motors',
+        contact_numbers: '+263 77 100 0001',
+        company_address: '10 Samora Machel Ave, Harare',
+        company_logo: TINY_PNG_DATA_URL,
+      }),
+    }),
+    env
+  );
+  assert.equal(save1Res.status, 200);
+  const save1Data = (await save1Res.json()) as {
+    settings: { company_name: string; company_logo: string };
+  };
+  assert.equal(save1Data.settings.company_name, 'Legacy Upgraded Motors');
+  assert.equal(save1Data.settings.company_logo, TINY_PNG_DATA_URL);
+
+  // Tenant 2 & Tenant 3 sign up cleanly via Admin Signup (including starter demo data)
+  const signup2 = await app.fetch(
+    new Request('http://localhost/api/auth/signup-admin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        company_name: 'New Horizon Car Hire',
+        full_name: 'Rudo Horizon',
+        username: 'rudo.horizon',
+        pin: '4321',
+        load_demo_data: true,
+      }),
+    }),
+    env
+  );
+  assert.equal(signup2.status, 201);
+  const cookie2 = (signup2.headers.get('set-cookie') || '').split(';')[0];
+
+  const signup3 = await app.fetch(
+    new Request('http://localhost/api/auth/signup-admin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        company_name: 'Summit Logistics Ltd',
+        full_name: 'Tinashe Summit',
+        username: 'tinashe.summit',
+        pin: '5678',
+      }),
+    }),
+    env
+  );
+  assert.equal(signup3.status, 201);
+  const cookie3 = (signup3.headers.get('set-cookie') || '').split(';')[0];
+
+  // Tenant 2 saves its own company details + logo without hitting 500 or colliding with Tenant 1
+  const TINY_JPG_DATA_URL = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==';
+  const save2Res = await app.fetch(
+    new Request('http://localhost/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie2 },
+      body: JSON.stringify({
+        company_name: 'New Horizon Fleet Group',
+        company_address: '88 Enterprise Rd, Harare',
+        company_logo: TINY_JPG_DATA_URL,
+      }),
+    }),
+    env
+  );
+  assert.equal(save2Res.status, 200);
+
+  // Unauthenticated sign-in / sign-up screen NEVER leaks any tenant name or logo
+  const anonBranding = (await (
+    await app.fetch(new Request('http://localhost/api/public/branding'), env)
+  ).json()) as { company_name: string; company_logo: string };
+  assert.equal(anonBranding.company_name, 'Fleet Secure');
+  assert.equal(anonBranding.company_logo, '');
+
+  // Authenticated sessions receive ONLY their own tenant branding
+  const [b1Res, b2Res, b3Res] = await Promise.all([
+    app.fetch(new Request('http://localhost/api/public/branding', { headers: { Cookie: admin1Cookie } }), env),
+    app.fetch(new Request('http://localhost/api/public/branding', { headers: { Cookie: cookie2 } }), env),
+    app.fetch(new Request('http://localhost/api/public/branding', { headers: { Cookie: cookie3 } }), env),
+  ]);
+  const [b1, b2, b3] = (await Promise.all([b1Res.json(), b2Res.json(), b3Res.json()])) as Array<{
+    company_name: string;
+    company_logo: string;
+  }>;
+  assert.equal(b1.company_name, 'Legacy Upgraded Motors');
+  assert.equal(b1.company_logo, TINY_PNG_DATA_URL);
+  assert.equal(b2.company_name, 'New Horizon Fleet Group');
+  assert.equal(b2.company_logo, TINY_JPG_DATA_URL);
+  assert.equal(b3.company_name, 'Summit Logistics Ltd');
+  assert.equal(b3.company_logo, '');
+
+  // Tenant 3 (no demo data) sees zero vehicles/checklists/reports from Tenant 1 or Tenant 2
+  const [v3Res, c3Res, rep3Res] = await Promise.all([
+    app.fetch(new Request('http://localhost/api/vehicles', { headers: { Cookie: cookie3 } }), env),
+    app.fetch(new Request('http://localhost/api/checklists', { headers: { Cookie: cookie3 } }), env),
+    app.fetch(
+      new Request('http://localhost/api/reports/preview?type=vehicles', { headers: { Cookie: cookie3 } }),
+      env
+    ),
+  ]);
+  assert.equal(v3Res.status, 200);
+  assert.equal(c3Res.status, 200);
+  assert.equal(rep3Res.status, 200);
+  assert.equal(((await v3Res.json()) as { items: Vehicle[] }).items.length, 0);
+  assert.equal(((await c3Res.json()) as { items: ChecklistDetail[] }).items.length, 0);
+  assert.equal(((await rep3Res.json()) as { rows: unknown[] }).rows.length, 0);
+
+  // Also verify migrations/0005_multi_tenant.sql applies cleanly on top of 0001..0004 under strict D1 rules
+  const rawSqlMigrationDb = new LocalD1Adapter(':memory:');
+  for (const relPath of migrationFiles) {
+    const sql = fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf-8');
+    await rawSqlMigrationDb.exec(sql);
+  }
+  const strictSqlDb = wrapStrictD1(rawSqlMigrationDb);
+  const sql0005 = fs.readFileSync(path.resolve(process.cwd(), 'migrations/0005_multi_tenant.sql'), 'utf-8');
+  assert.equal(
+    /pragma\s+foreign_keys\s*=\s*off/i.test(sql0005),
+    false,
+    'migrations/0005_multi_tenant.sql must not use PRAGMA foreign_keys = OFF'
+  );
+  await strictSqlDb.exec(sql0005);
+  resetSeedCacheForTests();
+  await ensureInitialSeed(strictSqlDb, { ...env, DB: strictSqlDb });
+});
+
+
