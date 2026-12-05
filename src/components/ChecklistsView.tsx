@@ -63,6 +63,7 @@ import {
   inferSketchKind,
   matchSketchKindFromText,
 } from './VehicleConditionSketch';
+import { CompanyLetterhead } from './CompanyLetterhead';
 
 export type YardReturnTarget = {
   kind: 'HIRE' | 'SUBHIRE' | 'SUBHIRE_RELEASE';
@@ -103,6 +104,8 @@ interface ChecklistsViewProps {
   currentUser: UserPublic;
   companyName: string;
   companyLogo?: string;
+  companyAddress?: string;
+  companyContact?: string;
   initialPrefill?: ChecklistPrefill | null;
   onConsumePrefill?: () => void;
   initialChecklistId?: number | null;
@@ -266,6 +269,8 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
   currentUser,
   companyName,
   companyLogo = '',
+  companyAddress = '',
+  companyContact = '',
   initialPrefill = null,
   onConsumePrefill,
   initialChecklistId = null,
@@ -1962,11 +1967,23 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
           </div>
         )}
 
-        <div>
-          <h1 className="font-display text-2xl font-bold text-blue-950">Digital Vehicle Checklist</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Replaces the paper Vehicle Checklist / Car Check-In Slip. Works online or offline.
-          </p>
+        <div className="rounded-2xl border border-blue-200 bg-white overflow-hidden">
+          <CompanyLetterhead
+            companyName={companyName}
+            companyLogo={companyLogo}
+            companyAddress={companyAddress}
+            companyContact={companyContact}
+            documentCategory="Vehicle Inspection & Handover Slip"
+            documentTitle="Digital Vehicle Checklist"
+            subtitle="Replaces the paper Vehicle Checklist / Car Check-In Slip. Works online or offline."
+            metadata={[
+              {
+                label: 'Slip Type',
+                value: cHirerType === 'owner' ? 'Owner Check-In' : 'Vehicle Check-Out',
+              },
+              { label: 'Date Out', value: isAdmin ? cHireDate : todayStr },
+            ]}
+          />
         </div>
 
         {error && (
@@ -2792,72 +2809,64 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
           </form>
         ) : (
           <div className="space-y-4 print:space-y-2">
-            {/* Printable Header */}
-            <div className="rounded-2xl border border-blue-200 bg-white p-4 sm:p-5 print:p-2.5 print:rounded-lg space-y-3 print:space-y-2">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between border-b border-blue-100 pb-3 print:pb-1.5">
-                <div className="flex items-start gap-3">
-                  {companyLogo && (
-                    <img
-                      src={companyLogo}
-                      alt={`${companyName} logo`}
-                      referrerPolicy="no-referrer"
-                      className="h-11 w-11 print:h-8 print:w-8 rounded-lg border border-blue-100 bg-white object-contain p-0.5 shrink-0"
-                    />
-                  )}
-                  <div>
-                    <div className="text-xs print:text-[10px] font-semibold uppercase tracking-wide text-cyan-800">
-                      {companyName} · Digital Vehicle Checklist #{detail.id}
-                    </div>
-                    <h1 className="mt-0.5 font-display text-xl sm:text-2xl print:text-base font-bold text-blue-950">
-                      {detail.reg_number} — {detail.car_model}
-                    </h1>
-                    <div className="mt-0.5 text-xs print:text-[10px] text-slate-600">
-                      {detail.vehicle_type}
-                      {detail.colour ? ` · ${detail.colour}` : ''}
-                      {detail.trip_id ? ` · Linked Trip #${detail.trip_id}` : ''}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex flex-col sm:items-end gap-1.5">
-                  <span
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 print:px-2 print:py-0.5 text-xs print:text-[10px] font-bold ${
-                      detail.status === 'completed'
-                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                        : 'bg-amber-50 text-amber-900 border border-amber-300'
-                    }`}
-                  >
-                    {detail.status === 'completed' ? (
-                      <>
-                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Completed (returned)</span>
-                      </>
-                    ) : (
-                      <>
-                        <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Out (open)</span>
-                      </>
+            {/* Printable Branded Document Header */}
+            <div className="rounded-2xl border border-blue-200 bg-white overflow-hidden print:rounded-lg">
+              <CompanyLetterhead
+                companyName={companyName}
+                companyLogo={companyLogo}
+                companyAddress={companyAddress}
+                companyContact={companyContact}
+                documentCategory="Vehicle Inspection & Handover Slip"
+                documentTitle={`Digital Vehicle Checklist #${detail.id}`}
+                subtitle={`${detail.reg_number} — ${detail.car_model}${
+                  detail.vehicle_type ? ` (${detail.vehicle_type})` : ''
+                }${detail.colour ? ` · ${detail.colour}` : ''}${
+                  detail.trip_id ? ` · Trip #${detail.trip_id}` : ''
+                }`}
+                rightSlot={
+                  <>
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 print:px-2 print:py-0.5 text-xs print:text-[10px] font-bold ${
+                        detail.status === 'completed'
+                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                          : 'bg-amber-50 text-amber-900 border border-amber-300'
+                      }`}
+                    >
+                      {detail.status === 'completed' ? (
+                        <>
+                          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Completed (returned)</span>
+                        </>
+                      ) : (
+                        <>
+                          <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Out (open)</span>
+                        </>
+                      )}
+                    </span>
+                    {onOpenVehicle && detail.vehicle_id > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenVehicle(detail.vehicle_id)}
+                        className="no-print text-xs font-semibold text-blue-700 hover:underline"
+                      >
+                        View Vehicle Record &rarr;
+                      </button>
                     )}
-                  </span>
-                  {onOpenVehicle && detail.vehicle_id > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenVehicle(detail.vehicle_id)}
-                      className="no-print text-xs font-semibold text-blue-700 hover:underline"
-                    >
-                      View Vehicle Record &rarr;
-                    </button>
-                  )}
-                  {onOpenTrip && detail.trip_id && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenTrip(detail.trip_id!)}
-                      className="no-print text-xs font-semibold text-cyan-700 hover:underline"
-                    >
-                      View Linked Trip #{detail.trip_id} &rarr;
-                    </button>
-                  )}
-                </div>
-              </div>
+                    {onOpenTrip && detail.trip_id && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenTrip(detail.trip_id!)}
+                        className="no-print text-xs font-semibold text-cyan-700 hover:underline"
+                      >
+                        View Linked Trip #{detail.trip_id} &rarr;
+                      </button>
+                    )}
+                  </>
+                }
+              />
+
+              <div className="p-4 sm:p-5 print:p-2.5 space-y-3 print:space-y-2">
 
               {/* Differences highlight box when completed */}
               {detail.differences.length > 0 && (
@@ -2968,6 +2977,7 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
                   )}
                 </div>
               </div>
+              </div>
             </div>
 
             {/* Section F Table Read-Only */}
@@ -3032,6 +3042,17 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
               mode="view"
               hirerType={detail.hirer_type}
             />
+
+            <div className="rounded-xl border border-blue-100 bg-slate-50/70 px-4 py-2 print:px-2.5 print:py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] print:text-[9px] text-slate-500">
+              <span>
+                {companyName}
+                {companyAddress ? ` · ${companyAddress}` : ''}
+                {companyContact ? ` · ${companyContact}` : ''}
+              </span>
+              <span className="font-mono tabular-nums">
+                Checklist #{detail.id} · Official Company Record
+              </span>
+            </div>
           </div>
         )}
 

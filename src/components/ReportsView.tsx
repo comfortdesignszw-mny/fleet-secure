@@ -26,6 +26,7 @@ import {
   type ReportPreviewData,
   type ReportType,
 } from '../shared/types';
+import { CompanyLetterhead } from './CompanyLetterhead';
 
 function toHarareInputDate(date: Date): string {
   return new Intl.DateTimeFormat('en-CA', {
@@ -285,7 +286,7 @@ export const ReportsView: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div>
+      <div className="no-print">
         <h1 className="font-display text-2xl font-bold text-blue-950">Reports &amp; Exports</h1>
         <p className="mt-1 text-base text-slate-600">
           Download clean records for Excel, printable PDF reports with your company details, JSON, or Markdown.
@@ -293,7 +294,7 @@ export const ReportsView: React.FC = () => {
       </div>
 
       {/* Step 1: Choose Report Type */}
-      <section className="space-y-3">
+      <section className="no-print space-y-3">
         <h2 className="text-sm font-bold uppercase tracking-wider text-cyan-700">
           1. Choose What to Export
         </h2>
@@ -330,7 +331,7 @@ export const ReportsView: React.FC = () => {
       </section>
 
       {/* Step 2: Date Range Filter */}
-      <section className="rounded-2xl border border-blue-200/80 bg-white p-5 space-y-4">
+      <section className="no-print rounded-2xl border border-blue-200/80 bg-white p-5 space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-sm font-bold uppercase tracking-wider text-cyan-700">
@@ -408,7 +409,7 @@ export const ReportsView: React.FC = () => {
       </section>
 
       {/* Step 3: Download Buttons */}
-      <section className="rounded-2xl border border-blue-200/80 bg-white p-5 space-y-4">
+      <section className="no-print rounded-2xl border border-blue-200/80 bg-white p-5 space-y-4">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-sm font-bold uppercase tracking-wider text-cyan-700">
@@ -425,19 +426,14 @@ export const ReportsView: React.FC = () => {
             )}
           </div>
           {preview && (
-            <div className="flex items-center gap-2 text-xs text-slate-600">
-              {preview.company.logo && (
-                <img
-                  src={preview.company.logo}
-                  alt={`${preview.company.name} logo`}
-                  referrerPolicy="no-referrer"
-                  className="h-7 w-7 rounded-md border border-blue-200 bg-white object-contain p-0.5 shrink-0"
-                />
-              )}
-              <span>
-                Header: {preview.company.name} · {preview.company.contact_numbers}
-              </span>
-            </div>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="cyan-glow-outline inline-flex min-h-[40px] items-center gap-2 self-start sm:self-auto rounded-xl border border-blue-200 bg-white px-3.5 text-xs font-semibold text-blue-900"
+            >
+              <Printer className="h-4 w-4 text-cyan-600" aria-hidden="true" />
+              <span>Print Letterhead Preview</span>
+            </button>
           )}
         </div>
 
@@ -502,23 +498,53 @@ export const ReportsView: React.FC = () => {
         </div>
       </section>
 
-      {/* Live Summary & Preview Table */}
-      <section className="rounded-2xl border border-blue-200/80 bg-white overflow-hidden shadow-xs">
-        <div className="border-b border-blue-100 p-4 sm:px-5 flex flex-wrap items-center justify-between gap-3 bg-blue-50/30">
-          <div className="flex items-center gap-2">
+      {/* Live Branded Document Sheet & Preview Table */}
+      <section className="rounded-2xl border border-blue-200/80 bg-white overflow-hidden shadow-xs print:rounded-none print:border-0">
+        {preview ? (
+          <CompanyLetterhead
+            companyName={preview.company.name}
+            companyLogo={preview.company.logo}
+            companyAddress={preview.company.address}
+            companyContact={preview.company.contact_numbers}
+            documentCategory="Official Fleet Operations Report"
+            documentTitle={preview.title}
+            metadata={[
+              {
+                label: 'Period',
+                value:
+                  preview.range.from || preview.range.to
+                    ? `${preview.range.from || 'Start'} to ${preview.range.to || 'Today'}`
+                    : 'All Dates',
+              },
+              {
+                label: 'Generated (Harare)',
+                value: preview.generated_at_harare,
+              },
+              {
+                label: 'Records',
+                value: String(preview.total_rows),
+              },
+            ]}
+          />
+        ) : (
+          <div className="border-b border-blue-100 p-4 sm:px-5 flex items-center gap-2 bg-blue-50/30">
             <Download className="h-4 w-4 text-cyan-600" aria-hidden="true" />
             <h2 className="text-base font-semibold text-blue-950">Report Preview</h2>
           </div>
-          {preview && (
-            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">
-              {Object.entries(preview.summary).map(([k, v]) => (
-                <span key={k}>
-                  {k}: <strong className="font-mono tabular-nums text-blue-950">{v}</strong>
+        )}
+
+        {preview && Object.keys(preview.summary).length > 0 && (
+          <div className="border-b border-blue-100 bg-blue-50/40 px-4 py-3 sm:px-5 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-600">
+            {Object.entries(preview.summary).map(([k, v]) => (
+              <div key={k} className="flex items-baseline gap-1.5">
+                <span className="uppercase tracking-wider text-[11px] font-semibold text-slate-500">
+                  {k}:
                 </span>
-              ))}
-            </div>
-          )}
-        </div>
+                <strong className="font-mono tabular-nums text-sm text-blue-950">{v}</strong>
+              </div>
+            ))}
+          </div>
+        )}
 
         {loading ? (
           <div className="p-8 text-center text-base text-slate-500">Loading preview...</div>
@@ -527,12 +553,12 @@ export const ReportsView: React.FC = () => {
             No records match the selected report and date range.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-blue-100 text-left text-sm">
+          <div className="overflow-x-auto print:overflow-visible">
+            <table className="min-w-full divide-y divide-blue-100 text-left text-sm print:text-[10px]">
               <thead className="bg-blue-50/60 text-xs font-semibold uppercase tracking-wider text-blue-900">
                 <tr>
                   {preview.columns.map((col) => (
-                    <th key={col} className="px-4 py-3 whitespace-nowrap">
+                    <th key={col} className="px-4 py-3 print:px-2 print:py-1.5 whitespace-nowrap">
                       {col.replace(/_/g, ' ')}
                     </th>
                   ))}
@@ -542,7 +568,10 @@ export const ReportsView: React.FC = () => {
                 {preview.rows.slice(0, 25).map((row, idx) => (
                   <tr key={idx} className="hover:bg-cyan-50/40 transition-colors">
                     {preview.columns.map((col) => (
-                      <td key={col} className="px-4 py-3 whitespace-nowrap font-mono text-xs text-slate-800">
+                      <td
+                        key={col}
+                        className="px-4 py-3 print:px-2 print:py-1 whitespace-nowrap font-mono tabular-nums text-xs print:text-[10px] text-slate-800"
+                      >
                         {row[col] === null || row[col] === undefined || row[col] === ''
                           ? '—'
                           : String(row[col])}
@@ -553,10 +582,21 @@ export const ReportsView: React.FC = () => {
               </tbody>
             </table>
             {preview.rows.length > 25 && (
-              <div className="border-t border-blue-100 bg-blue-50/40 px-4 py-2.5 text-xs text-slate-600">
+              <div className="no-print border-t border-blue-100 bg-blue-50/40 px-4 py-2.5 text-xs text-slate-600">
                 Showing first 25 of {preview.rows.length} rows. All {preview.rows.length} rows are included in the downloaded file.
               </div>
             )}
+          </div>
+        )}
+
+        {preview && (
+          <div className="border-t border-blue-100 bg-slate-50/70 px-4 py-2.5 sm:px-5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span>
+              {preview.company.name}
+              {preview.company.address ? ` · ${preview.company.address}` : ''}
+              {preview.company.contact_numbers ? ` · ${preview.company.contact_numbers}` : ''}
+            </span>
+            <span className="font-mono tabular-nums">Fleet Secure Official Record</span>
           </div>
         )}
       </section>

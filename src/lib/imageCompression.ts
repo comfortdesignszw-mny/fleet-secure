@@ -233,6 +233,7 @@ export async function compressImageFileDetailed(
           Math.round(options.maxDimension * 0.78),
           Math.round(options.maxDimension * 0.6),
           Math.min(options.maxDimension, 160),
+          128,
         ].filter((dim, idx, arr) => dim >= 64 && arr.indexOf(dim) === idx);
 
         for (const dim of dimensionCandidates) {

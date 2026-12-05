@@ -509,11 +509,33 @@ function escapeCsvCell(val: string | number | null | undefined): string {
   return s;
 }
 
-function buildCsv(columnDefs: ColumnDef[], rows: Record<string, string | number | null>[]): string {
+function isSafeLogoDataUrl(logo: string | undefined): logo is string {
+  if (!logo || typeof logo !== 'string') return false;
+  return /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(logo.trim());
+}
+
+function buildCsv(
+  preview: ReportPreviewData,
+  columnDefs: ColumnDef[],
+  rows: Record<string, string | number | null>[]
+): string {
+  const rangeStr =
+    preview.range.from || preview.range.to
+      ? `${preview.range.from || 'Start'} to ${preview.range.to || 'Today'}`
+      : 'All Dates';
+  const metaRows = [
+    ['Company', preview.company.name],
+    ['Address', preview.company.address || '-'],
+    ['Contact', preview.company.contact_numbers || '-'],
+    ['Report', preview.title],
+    ['Period', rangeStr],
+    ['Generated (Africa/Harare)', preview.generated_at_harare],
+  ].map((pair) => pair.map(escapeCsvCell).join(','));
+
   const header = columnDefs.map((c) => escapeCsvCell(c.label)).join(',');
   const lines = rows.map((r) => columnDefs.map((c) => escapeCsvCell(r[c.key])).join(','));
   // UTF-8 BOM so Microsoft Excel handles characters cleanly
-  return `\uFEFF${[header, ...lines].join('\r\n')}\r\n`;
+  return `\uFEFF${[...metaRows, '', header, ...lines].join('\r\n')}\r\n`;
 }
 
 function buildMarkdown(preview: ReportPreviewData, columnDefs: ColumnDef[]): string {
@@ -534,13 +556,21 @@ function buildMarkdown(preview: ReportPreviewData, columnDefs: ColumnDef[]): str
         .join(' | ')} |`
   );
 
+  const logoBlock = isSafeLogoDataUrl(preview.company.logo)
+    ? [`![${preview.company.name} Logo](${preview.company.logo.trim()})`, '']
+    : [];
+
   return [
+    ...logoBlock,
     `# ${preview.company.name} — ${preview.title}`,
     '',
-    `- **Address:** ${preview.company.address}`,
-    `- **Contact:** ${preview.company.contact_numbers}`,
-    `- **Date Range:** ${rangeStr}`,
-    `- **Generated (Africa/Harare):** ${preview.generated_at_harare}`,
+    '| Organization & Document Details | Information |',
+    '| --- | --- |',
+    `| **Company** | ${preview.company.name.replace(/\|/g, '\\|')} |`,
+    `| **Address** | ${(preview.company.address || '—').replace(/\|/g, '\\|')} |`,
+    `| **Contact Numbers** | ${(preview.company.contact_numbers || '—').replace(/\|/g, '\\|')} |`,
+    `| **Date Range** | ${rangeStr} |`,
+    `| **Generated (Africa/Harare)** | ${preview.generated_at_harare} |`,
     '',
     '## Summary',
     summaryLines,
@@ -623,7 +653,7 @@ export function registerReportRoutes(
       const filename = `fleet-secure-${typeParam}-${dateTag}.${formatParam}`;
 
       if (formatParam === 'csv') {
-        const csv = buildCsv(columnDefs, preview.rows);
+        const csv = buildCsv(preview, columnDefs, preview.rows);
         return new Response(csv, {
           status: 200,
           headers: {
@@ -663,6 +693,7 @@ export function registerReportRoutes(
         companyName: preview.company.name,
         companyContact: preview.company.contact_numbers,
         companyAddress: preview.company.address,
+        companyLogo: preview.company.logo,
         reportTitle: preview.title,
         generatedAt: preview.generated_at_harare,
         dateRangeLabel,

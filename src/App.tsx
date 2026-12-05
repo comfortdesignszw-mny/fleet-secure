@@ -1135,6 +1135,8 @@ export default function App() {
               currentUser={user}
               companyName={settings.company_name}
               companyLogo={settings.company_logo}
+              companyAddress={settings.company_address}
+              companyContact={settings.contact_numbers}
               initialPrefill={pendingChecklistPrefill}
               onConsumePrefill={() => setPendingChecklistPrefill(null)}
               initialChecklistId={selectedChecklistId}

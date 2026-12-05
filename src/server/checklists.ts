@@ -1751,6 +1751,7 @@ export function registerChecklistRoutes(
       companyName: settings.company_name,
       companyContact: settings.contact_numbers,
       companyAddress: settings.company_address,
+      companyLogo: settings.company_logo || '',
       checklistId: detail.id,
       statusLabel: detail.status === 'completed' ? 'COMPLETED (RETURNED)' : 'OUT (OPEN)',
       hirerLabel: isOwner ? "Owner's Name" : "Renter's Name",

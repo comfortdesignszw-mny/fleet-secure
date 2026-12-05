@@ -569,9 +569,21 @@ export function exportCachedReportOffline(
       const s = v === null || v === undefined ? '' : String(v);
       return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
+    const rangeStr =
+      preview.range.from || preview.range.to
+        ? `${preview.range.from || 'Start'} to ${preview.range.to || 'Today'}`
+        : 'All Dates';
+    const metaRows = [
+      ['Company', preview.company.name],
+      ['Address', preview.company.address || '-'],
+      ['Contact', preview.company.contact_numbers || '-'],
+      ['Report', `${preview.title} (Offline Snapshot)`],
+      ['Period', rangeStr],
+      ['Generated (Africa/Harare)', preview.generated_at_harare],
+    ].map((pair) => pair.map(escapeCell).join(','));
     const header = preview.columns.map(escapeCell).join(',');
     const lines = preview.rows.map((r) => preview.columns.map((c) => escapeCell(r[c])).join(','));
-    content = `\uFEFF${[header, ...lines].join('\r\n')}\r\n`;
+    content = `\uFEFF${[...metaRows, '', header, ...lines].join('\r\n')}\r\n`;
     mimeType = 'text/csv;charset=utf-8';
   } else {
     const rangeStr =
@@ -589,11 +601,25 @@ export function exportCachedReportOffline(
           .map((c) => String(r[c] ?? '-').replace(/\|/g, '\\|').replace(/\r?\n/g, ' '))
           .join(' | ')} |`
     );
+    const hasSafeLogo =
+      typeof preview.company.logo === 'string' &&
+      /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(
+        preview.company.logo.trim()
+      );
+    const logoBlock = hasSafeLogo
+      ? [`![${preview.company.name} Logo](${preview.company.logo!.trim()})`, '']
+      : [];
     content = [
+      ...logoBlock,
       `# ${preview.company.name} — ${preview.title} (Offline Cached Snapshot)`,
       '',
-      `- **Date Range:** ${rangeStr}`,
-      `- **Snapshot Generated (Harare):** ${preview.generated_at_harare}`,
+      '| Organization & Document Details | Information |',
+      '| --- | --- |',
+      `| **Company** | ${preview.company.name.replace(/\|/g, '\\|')} |`,
+      `| **Address** | ${(preview.company.address || '—').replace(/\|/g, '\\|')} |`,
+      `| **Contact Numbers** | ${(preview.company.contact_numbers || '—').replace(/\|/g, '\\|')} |`,
+      `| **Date Range** | ${rangeStr} |`,
+      `| **Snapshot Generated (Harare)** | ${preview.generated_at_harare} |`,
       '',
       '## Summary',
       summaryLines,
