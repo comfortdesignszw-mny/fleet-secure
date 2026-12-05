@@ -243,15 +243,15 @@ export const VEHICLE_SELECT_SQL = `
     v.*,
     ot.id AS open_trip_id,
     ot.trip_type AS open_trip_type,
-    COALESCE((SELECT COUNT(*) FROM trips t WHERE t.vehicle_id = v.id), 0) AS trip_count,
+    COALESCE((SELECT COUNT(*) FROM trips t WHERE t.vehicle_id = v.id AND t.tenant_id = v.tenant_id), 0) AS trip_count,
     COALESCE((
       SELECT SUM(ti.total_mileage)
       FROM trips t
-      JOIN trip_in ti ON ti.trip_id = t.id
-      WHERE t.vehicle_id = v.id
+      JOIN trip_in ti ON ti.trip_id = t.id AND ti.tenant_id = t.tenant_id
+      WHERE t.vehicle_id = v.id AND t.tenant_id = v.tenant_id
     ), 0) AS total_trip_mileage
   FROM vehicles v
-  LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.status = 'OPEN'
+  LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.tenant_id = v.tenant_id AND ot.status = 'OPEN'
 `;
 
 const DRIVER_LINKED_SUBQUERIES_SQL = `
@@ -403,8 +403,8 @@ export function registerDirectoryRoutes(
          tin.in_at, tin.mileage_in, tin.total_mileage
        FROM trips t
        JOIN drivers d ON d.id = t.driver_id AND d.tenant_id = t.tenant_id
-       LEFT JOIN trip_out tout ON tout.trip_id = t.id
-       LEFT JOIN trip_in tin ON tin.trip_id = t.id
+       LEFT JOIN trip_out tout ON tout.trip_id = t.id AND tout.tenant_id = t.tenant_id
+       LEFT JOIN trip_in tin ON tin.trip_id = t.id AND tin.tenant_id = t.tenant_id
        LEFT JOIN checklists chk ON chk.id = COALESCE(t.checklist_id, (
          SELECT c2.id FROM checklists c2
          WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL
@@ -957,11 +957,11 @@ export function registerDirectoryRoutes(
 
       if (tripIds.length > 0) {
         const placeholders = tripIds.map(() => '?').join(', ');
-        await c.env.DB.prepare(`DELETE FROM trip_in WHERE trip_id IN (${placeholders})`)
-          .bind(...tripIds)
+        await c.env.DB.prepare(`DELETE FROM trip_in WHERE tenant_id = ? AND trip_id IN (${placeholders})`)
+          .bind(tenantId, ...tripIds)
           .run();
-        await c.env.DB.prepare(`DELETE FROM trip_out WHERE trip_id IN (${placeholders})`)
-          .bind(...tripIds)
+        await c.env.DB.prepare(`DELETE FROM trip_out WHERE tenant_id = ? AND trip_id IN (${placeholders})`)
+          .bind(tenantId, ...tripIds)
           .run();
         await c.env.DB.prepare('DELETE FROM trips WHERE vehicle_id = ? AND tenant_id = ?').bind(id, tenantId).run();
       }
@@ -1169,8 +1169,8 @@ export function registerDirectoryRoutes(
          tin.in_at, tin.total_mileage
        FROM trips t
        JOIN vehicles v ON v.id = t.vehicle_id AND v.tenant_id = t.tenant_id
-       LEFT JOIN trip_out tout ON tout.trip_id = t.id
-       LEFT JOIN trip_in tin ON tin.trip_id = t.id
+       LEFT JOIN trip_out tout ON tout.trip_id = t.id AND tout.tenant_id = t.tenant_id
+       LEFT JOIN trip_in tin ON tin.trip_id = t.id AND tin.tenant_id = t.tenant_id
        LEFT JOIN checklists chk ON chk.id = COALESCE(t.checklist_id, (
          SELECT c2.id FROM checklists c2
          WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL
@@ -1768,11 +1768,11 @@ export function registerDirectoryRoutes(
         )
           .bind(tenantId, ...tripIds)
           .run();
-        await c.env.DB.prepare(`DELETE FROM trip_in WHERE trip_id IN (${placeholders})`)
-          .bind(...tripIds)
+        await c.env.DB.prepare(`DELETE FROM trip_in WHERE tenant_id = ? AND trip_id IN (${placeholders})`)
+          .bind(tenantId, ...tripIds)
           .run();
-        await c.env.DB.prepare(`DELETE FROM trip_out WHERE trip_id IN (${placeholders})`)
-          .bind(...tripIds)
+        await c.env.DB.prepare(`DELETE FROM trip_out WHERE tenant_id = ? AND trip_id IN (${placeholders})`)
+          .bind(tenantId, ...tripIds)
           .run();
         await c.env.DB.prepare('DELETE FROM trips WHERE driver_id = ? AND tenant_id = ?').bind(id, tenantId).run();
       }

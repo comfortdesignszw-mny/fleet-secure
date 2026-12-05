@@ -912,26 +912,26 @@ test('Migration updates legacy NOT NULL checklists.days and return_date without 
 
   await db
     .prepare(
-      `INSERT INTO users (id, username, full_name, role, pin_hash, active, must_change_pin)
-       VALUES (1, 'admin', 'Test Admin', 'ADMIN', 'legacyhash', 1, 0)`
+      `INSERT INTO users (id, tenant_id, username, full_name, role, pin_hash, active, must_change_pin)
+       VALUES (1, 1, 'admin', 'Test Admin', 'ADMIN', 'legacyhash', 1, 0)`
     )
     .run();
   await db
     .prepare(
-      `INSERT INTO vehicles (id, reg_number, vehicle_type, vehicle_class, make_model)
-       VALUES (1, 'LEGACY1', 'Sedan', 'ECONOMY', 'Toyota Corolla')`
+      `INSERT INTO vehicles (id, tenant_id, reg_number, vehicle_type, vehicle_class, make_model)
+       VALUES (1, 1, 'LEGACY1', 'Sedan', 'ECONOMY', 'Toyota Corolla')`
     )
     .run();
   await db
     .prepare(
-      `INSERT INTO checklists (id, vehicle_id, status, hirer_type, hirer_name, cell, car_model, vehicle_type, reg_number, hire_date, days, return_date, mileage_out, created_by)
-       VALUES (10, 1, 'out', 'renter', 'Legacy Client', '+263771000111', 'Toyota Corolla', 'Sedan', 'LEGACY1', '2026-11-20', 2, '2026-11-22', 1000, 1)`
+      `INSERT INTO checklists (id, tenant_id, vehicle_id, status, hirer_type, hirer_name, cell, car_model, vehicle_type, reg_number, hire_date, days, return_date, mileage_out, created_by)
+       VALUES (10, 1, 1, 'out', 'renter', 'Legacy Client', '+263771000111', 'Toyota Corolla', 'Sedan', 'LEGACY1', '2026-11-20', 2, '2026-11-22', 1000, 1)`
     )
     .run();
   await db
     .prepare(
-      `INSERT INTO checklist_items (checklist_id, custom_label, input_type, sort_order)
-       VALUES (10, 'Spare Wheel', 'tick_cross', 1)`
+      `INSERT INTO checklist_items (tenant_id, checklist_id, custom_label, input_type, sort_order)
+       VALUES (1, 10, 'Spare Wheel', 'tick_cross', 1)`
     )
     .run();
 
@@ -953,8 +953,8 @@ test('Migration updates legacy NOT NULL checklists.days and return_date without 
   // Now inserting NULL days and NULL return_date succeeds on migrated table
   await db
     .prepare(
-      `INSERT INTO checklists (vehicle_id, status, hirer_type, hirer_name, cell, car_model, vehicle_type, reg_number, hire_date, days, return_date, mileage_out, created_by)
-       VALUES (1, 'out', 'owner', 'Owner No Return Date', '+263771222333', 'Toyota Corolla', 'Sedan', 'LEGACY1', '2026-11-27', NULL, NULL, 1050, 1)`
+      `INSERT INTO checklists (tenant_id, vehicle_id, status, hirer_type, hirer_name, cell, car_model, vehicle_type, reg_number, hire_date, days, return_date, mileage_out, created_by)
+       VALUES (1, 1, 'out', 'owner', 'Owner No Return Date', '+263771222333', 'Toyota Corolla', 'Sedan', 'LEGACY1', '2026-11-27', NULL, NULL, 1050, 1)`
     )
     .run();
 

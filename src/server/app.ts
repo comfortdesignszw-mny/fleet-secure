@@ -538,16 +538,6 @@ export function createApp() {
       );
     }
 
-    const existing = await c.env.DB.prepare('SELECT id FROM users WHERE username = ?')
-      .bind(username)
-      .first<{ id: number }>();
-    if (existing) {
-      return c.json(
-        { error: `Username "${username}" is already taken. Pick another username or sign in.` },
-        409
-      );
-    }
-
     const slugBase = makeTenantSlugBase(companyName);
     let tenantSlug = slugBase;
     const existingSlug = await c.env.DB.prepare('SELECT id FROM tenants WHERE slug = ?')
@@ -661,8 +651,8 @@ export function createApp() {
     } catch (signupErr) {
       try {
         await c.env.DB.prepare('DELETE FROM notification_recipients WHERE tenant_id = ?').bind(newTenantId).run();
-        await c.env.DB.prepare('DELETE FROM trip_in WHERE trip_id IN (SELECT id FROM trips WHERE tenant_id = ?)').bind(newTenantId).run();
-        await c.env.DB.prepare('DELETE FROM trip_out WHERE trip_id IN (SELECT id FROM trips WHERE tenant_id = ?)').bind(newTenantId).run();
+        await c.env.DB.prepare('DELETE FROM trip_in WHERE tenant_id = ?').bind(newTenantId).run();
+        await c.env.DB.prepare('DELETE FROM trip_out WHERE tenant_id = ?').bind(newTenantId).run();
         await c.env.DB.prepare('DELETE FROM trips WHERE tenant_id = ?').bind(newTenantId).run();
         await c.env.DB.prepare('DELETE FROM drivers WHERE tenant_id = ?').bind(newTenantId).run();
         await c.env.DB.prepare('DELETE FROM vehicles WHERE tenant_id = ?').bind(newTenantId).run();
@@ -705,7 +695,7 @@ export function createApp() {
 
   // ---------------- AUTH ----------------
   app.post('/auth/login', async (c) => {
-    let body: { username?: string; pin?: string };
+    let body: { username?: string; pin?: string; company?: string };
     try {
       body = await c.req.json();
     } catch {
@@ -714,6 +704,7 @@ export function createApp() {
 
     const username = (body.username ?? '').trim().toLowerCase();
     const pin = String(body.pin ?? '');
+    const company = (body.company ?? '').trim();
 
     if (!username || !pin) {
       return c.json({ error: 'Enter both your username and your PIN or password.' }, 400);
@@ -743,20 +734,40 @@ export function createApp() {
       );
     }
 
-    const userRow = await c.env.DB.prepare(
+    const lookupParams: unknown[] = [username];
+    let companyClause = '';
+    if (company) {
+      const numericTenantId = /^\d+$/.test(company) ? Number(company) : -1;
+      companyClause = ' AND (LOWER(t.slug) = LOWER(?) OR LOWER(t.name) = LOWER(?) OR t.id = ?)';
+      lookupParams.push(company, company, numericTenantId);
+    }
+
+    const candidatesRes = await c.env.DB.prepare(
       `SELECT u.id, u.tenant_id, u.username, u.full_name, u.role, u.pin_hash, u.active, u.must_change_pin, u.driver_id, u.created_at,
               t.active AS tenant_active
        FROM users u
        JOIN tenants t ON t.id = u.tenant_id
-       WHERE u.username = ?`
+       WHERE LOWER(u.username) = LOWER(?)${companyClause}
+       ORDER BY u.id ASC`
     )
-      .bind(username)
-      .first<Record<string, unknown>>();
+      .bind(...lookupParams)
+      .all<Record<string, unknown>>();
 
-    const validPin = userRow ? await verifyPin(pin, String(userRow.pin_hash)) : false;
-    const rowTenantId = userRow?.tenant_id !== undefined && userRow?.tenant_id !== null ? Number(userRow.tenant_id) : 1;
+    const candidates = candidatesRes.results ?? [];
+    const pinMatchedRows: Array<Record<string, unknown>> = [];
+    for (const candidate of candidates) {
+      if (await verifyPin(pin, String(candidate.pin_hash))) {
+        pinMatchedRows.push(candidate);
+      }
+    }
 
-    if (!userRow || !validPin) {
+    if (pinMatchedRows.length === 0) {
+      const singleCandidate = candidates.length === 1 ? candidates[0] : null;
+      const rowTenantId =
+        singleCandidate?.tenant_id !== undefined && singleCandidate?.tenant_id !== null
+          ? Number(singleCandidate.tenant_id)
+          : 1;
+
       const windowExpired =
         attemptRow &&
         now.getTime() - new Date(attemptRow.first_attempt_at).getTime() > LOCKOUT_MINUTES * 60_000;
@@ -780,9 +791,9 @@ export function createApp() {
 
       await recordAudit(c.env.DB, {
         tenantId: rowTenantId,
-        userId: userRow ? Number(userRow.id) : null,
+        userId: singleCandidate ? Number(singleCandidate.id) : null,
         username,
-        userRole: userRow ? String(userRow.role) : 'UNKNOWN',
+        userRole: singleCandidate ? String(singleCandidate.role) : 'UNKNOWN',
         action: lockedUntil ? 'AUTH_LOGIN_LOCKOUT' : 'AUTH_LOGIN_FAILED',
         entity: 'auth',
         entityId: username,
@@ -832,12 +843,29 @@ export function createApp() {
       );
     }
 
-    if (Number(userRow.active) !== 1 || Number(userRow.tenant_active) !== 1) {
+    const activeMatches = pinMatchedRows.filter(
+      (r) => Number(r.active) === 1 && Number(r.tenant_active) === 1
+    );
+
+    if (activeMatches.length === 0) {
       return c.json(
         { error: 'This account has been disabled. Contact your Administrator.' },
         403
       );
     }
+
+    if (activeMatches.length > 1) {
+      return c.json(
+        {
+          error:
+            'Multiple company accounts match this username and PIN. Enter your Company Name or Company Code to continue.',
+          requiresCompany: true,
+        },
+        409
+      );
+    }
+
+    const userRow = activeMatches[0];
 
     // Clear failed attempts on success
     await c.env.DB.prepare('DELETE FROM login_attempts WHERE key = ?').bind(rateKey).run();
@@ -1185,11 +1213,13 @@ export function createApp() {
       }
     }
 
-    const existing = await c.env.DB.prepare('SELECT id FROM users WHERE username = ?')
-      .bind(username)
+    const existing = await c.env.DB.prepare(
+      'SELECT id FROM users WHERE tenant_id = ? AND LOWER(username) = LOWER(?)'
+    )
+      .bind(actor.tenant_id, username)
       .first<{ id: number }>();
     if (existing) {
-      return c.json({ error: `Username "${username}" is already taken.` }, 409);
+      return c.json({ error: `Username "${username}" is already taken in your company.` }, 409);
     }
 
     const pinHash = await hashPin(pin);
@@ -1207,6 +1237,9 @@ export function createApp() {
       res = await insertUser();
     } catch (insertErr) {
       const msg = insertErr instanceof Error ? insertErr.message : String(insertErr);
+      if (/unique constraint failed/i.test(msg)) {
+        return c.json({ error: `Username "${username}" is already taken in your company.` }, 409);
+      }
       if (/check constraint/i.test(msg)) {
         const migrated = await ensureUsersRoleConstraintAllowsFleetManager(c.env.DB);
         if (migrated) {
@@ -1463,12 +1496,12 @@ export function createApp() {
 
       const historyCounts = await Promise.all([
         c.env.DB.prepare(
-          `SELECT COUNT(*) as cnt FROM trip_out tout JOIN trips t ON t.id = tout.trip_id WHERE tout.recorded_by = ? AND t.tenant_id = ?`
+          `SELECT COUNT(*) as cnt FROM trip_out WHERE recorded_by = ? AND tenant_id = ?`
         )
           .bind(targetId, actor.tenant_id)
           .first<{ cnt: number }>(),
         c.env.DB.prepare(
-          `SELECT COUNT(*) as cnt FROM trip_in tin JOIN trips t ON t.id = tin.trip_id WHERE tin.recorded_by = ? AND t.tenant_id = ?`
+          `SELECT COUNT(*) as cnt FROM trip_in WHERE recorded_by = ? AND tenant_id = ?`
         )
           .bind(targetId, actor.tenant_id)
           .first<{ cnt: number }>(),

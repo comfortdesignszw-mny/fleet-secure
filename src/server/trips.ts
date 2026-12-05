@@ -294,8 +294,8 @@ export const TRIP_SUMMARY_SELECT = `
   FROM trips t
   JOIN vehicles v ON v.id = t.vehicle_id AND v.tenant_id = t.tenant_id
   JOIN drivers d ON d.id = t.driver_id AND d.tenant_id = t.tenant_id
-  JOIN trip_out tout ON tout.trip_id = t.id
-  LEFT JOIN trip_in tin ON tin.trip_id = t.id
+  JOIN trip_out tout ON tout.trip_id = t.id AND tout.tenant_id = t.tenant_id
+  LEFT JOIN trip_in tin ON tin.trip_id = t.id AND tin.tenant_id = t.tenant_id
   LEFT JOIN checklists chk ON chk.id = ${EFFECTIVE_CHECKLIST_EXPR} AND chk.tenant_id = t.tenant_id AND chk.deleted_at IS NULL
 `;
 
@@ -408,19 +408,19 @@ export function registerTripRoutes(
     const outRow = await c.env.DB.prepare(
       `SELECT tout.*, u.full_name AS recorded_by_name
        FROM trip_out tout
-       JOIN users u ON u.id = tout.recorded_by
-       WHERE tout.trip_id = ?`
+       JOIN users u ON u.id = tout.recorded_by AND u.tenant_id = tout.tenant_id
+       WHERE tout.trip_id = ? AND tout.tenant_id = ?`
     )
-      .bind(id)
+      .bind(id, tenantId)
       .first<Record<string, unknown>>();
 
     const inRow = await c.env.DB.prepare(
       `SELECT tin.*, u.full_name AS recorded_by_name
        FROM trip_in tin
-       JOIN users u ON u.id = tin.recorded_by
-       WHERE tin.trip_id = ?`
+       JOIN users u ON u.id = tin.recorded_by AND u.tenant_id = tin.tenant_id
+       WHERE tin.trip_id = ? AND tin.tenant_id = ?`
     )
-      .bind(id)
+      .bind(id, tenantId)
       .first<Record<string, unknown>>();
 
     const { results: correctionRows } = await c.env.DB.prepare(
@@ -1158,11 +1158,12 @@ export function registerTripRoutes(
     }
 
     await c.env.DB.prepare(
-      `INSERT INTO trip_out (trip_id, out_at, device_time, received_at, mileage_out, fuel_out, opening_checklist_by, notes, flags, recorded_by, dashboard_photo_out, dashboard_photo_out_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO trip_out (trip_id, tenant_id, out_at, device_time, received_at, mileage_out, fuel_out, opening_checklist_by, notes, flags, recorded_by, dashboard_photo_out, dashboard_photo_out_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(
         tripId,
+        tenantId,
         nowIso,
         deviceTime,
         nowIso,
@@ -1294,7 +1295,7 @@ export function registerTripRoutes(
        FROM trips t
        JOIN vehicles v ON v.id = t.vehicle_id AND v.tenant_id = t.tenant_id
        JOIN drivers d ON d.id = t.driver_id AND d.tenant_id = t.tenant_id
-       JOIN trip_out tout ON tout.trip_id = t.id
+       JOIN trip_out tout ON tout.trip_id = t.id AND tout.tenant_id = t.tenant_id
        WHERE t.id = ? AND t.tenant_id = ?`
     )
       .bind(tripId, tenantId)
@@ -1368,11 +1369,12 @@ export function registerTripRoutes(
 
     await c.env.DB.prepare(
       `INSERT INTO trip_in
-       (trip_id, in_at, device_time, received_at, mileage_in, fuel_in, closing_checklist_by, notes, recorded_by, total_mileage, est_fuel_litres, gauge_fuel_litres, flags, dashboard_photo_in, dashboard_photo_in_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (trip_id, tenant_id, in_at, device_time, received_at, mileage_in, fuel_in, closing_checklist_by, notes, recorded_by, total_mileage, est_fuel_litres, gauge_fuel_litres, flags, dashboard_photo_in, dashboard_photo_in_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(
         tripId,
+        tenantId,
         nowIso,
         deviceTime,
         nowIso,

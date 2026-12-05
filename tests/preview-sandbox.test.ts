@@ -135,21 +135,37 @@ test('Preview admin self-signup creates active ADMIN, seeds demo data, sets cook
   );
   assert.equal(settingsRes.status, 200);
 
-  // Duplicate username returns 409
-  const dupRes = await app.fetch(
+  // Another company CAN use the same username (per-tenant username uniqueness)
+  const crossCoRes = await app.fetch(
     new Request('http://localhost/api/auth/signup-admin', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         company_name: 'Another Company',
-        full_name: 'Duplicate User',
+        full_name: 'Same Username Different Co',
         username: 'comfort.tester',
         pin: '9999',
       }),
     }),
     env
   );
-  assert.equal(dupRes.status, 409);
+  assert.equal(crossCoRes.status, 201);
+
+  // Duplicate username within the SAME company returns 409
+  const sameCoDupRes = await app.fetch(
+    new Request('http://localhost/api/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookiePair },
+      body: JSON.stringify({
+        username: 'comfort.tester',
+        full_name: 'Duplicate In Same Company',
+        role: 'SUPERVISOR',
+        pin: '9999',
+      }),
+    }),
+    env
+  );
+  assert.equal(sameCoDupRes.status, 409);
 
   // Hash-chained audit log stays completely valid on the new tenant's chain
   const auditVerify = await verifyAuditChain(db, signupBody.tenant.id);

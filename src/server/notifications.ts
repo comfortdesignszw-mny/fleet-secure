@@ -255,9 +255,9 @@ export async function checkAndNotifyOverdueHires(
           `SELECT t.id, t.client_name, t.days_hired, t.expected_return_date,
                   v.reg_number, v.make_model, d.full_name AS driver_name, tout.out_at
            FROM trips t
-           JOIN trip_out tout ON tout.trip_id = t.id
-           JOIN vehicles v ON v.id = t.vehicle_id
-           JOIN drivers d ON d.id = t.driver_id
+           JOIN trip_out tout ON tout.trip_id = t.id AND tout.tenant_id = t.tenant_id
+           JOIN vehicles v ON v.id = t.vehicle_id AND v.tenant_id = t.tenant_id
+           JOIN drivers d ON d.id = t.driver_id AND d.tenant_id = t.tenant_id
            WHERE t.tenant_id = ? AND t.status = 'OPEN' AND t.trip_type = 'HIRE'`
         )
         .bind(tenantId)
@@ -448,9 +448,9 @@ export async function checkAndNotifyChecklistAlerts(
                   tout.out_at,
                   chk.id AS active_checklist_id
            FROM trips t
-           JOIN trip_out tout ON tout.trip_id = t.id
-           JOIN vehicles v ON v.id = t.vehicle_id
-           JOIN drivers d ON d.id = t.driver_id
+           JOIN trip_out tout ON tout.trip_id = t.id AND tout.tenant_id = t.tenant_id
+           JOIN vehicles v ON v.id = t.vehicle_id AND v.tenant_id = t.tenant_id
+           JOIN drivers d ON d.id = t.driver_id AND d.tenant_id = t.tenant_id
            LEFT JOIN checklists chk ON chk.id = COALESCE(t.checklist_id, (
              SELECT c2.id FROM checklists c2
              WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL
@@ -522,9 +522,9 @@ export async function checkAndNotifyChecklistAlerts(
                   chk.id AS active_checklist_id,
                   chk.status AS checklist_status
            FROM trips t
-           JOIN trip_in tin ON tin.trip_id = t.id
-           JOIN vehicles v ON v.id = t.vehicle_id
-           JOIN drivers d ON d.id = t.driver_id
+           JOIN trip_in tin ON tin.trip_id = t.id AND tin.tenant_id = t.tenant_id
+           JOIN vehicles v ON v.id = t.vehicle_id AND v.tenant_id = t.tenant_id
+           JOIN drivers d ON d.id = t.driver_id AND d.tenant_id = t.tenant_id
            LEFT JOIN checklists chk ON chk.id = COALESCE(t.checklist_id, (
              SELECT c2.id FROM checklists c2
              WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL

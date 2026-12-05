@@ -449,20 +449,24 @@ test('Multi-tenant foundation has default tenant and tenant_id columns on core o
     'drivers',
     'vehicles',
     'trips',
+    'trip_out',
+    'trip_in',
     'audit_log',
     'settings',
     'notifications',
     'checklists',
+    'checklist_items',
     'subhire_receipts',
   ];
 
   for (const tbl of tables) {
     const { results } = await db
       .prepare(`PRAGMA table_info(${tbl})`)
-      .all<{ name: string; dflt_value: string | null }>();
+      .all<{ name: string; notnull: number; dflt_value: string | null }>();
     const tenantCol = results.find((col) => col.name === 'tenant_id');
     assert.ok(tenantCol, `Expected tenant_id column on ${tbl}`);
-    assert.equal(String(tenantCol.dflt_value), '1');
+    assert.equal(tenantCol.notnull, 1);
+    assert.equal(tenantCol.dflt_value, null);
   }
 });
 
@@ -659,8 +663,6 @@ test('Pre-existing database without tenant_id upgrades cleanly via schema.sql an
     );
   `;
   const db = new LocalD1Adapter(':memory:', legacySql);
-  const schemaSql = fs.readFileSync(path.resolve(process.cwd(), 'schema.sql'), 'utf-8');
-  await db.exec(schemaSql);
   await ensureInitialSeed(db, {
     DB: db,
     INITIAL_ADMIN_USERNAME: 'munyaradzimc',

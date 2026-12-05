@@ -1,7 +1,7 @@
 -- Fleet Secure — D1 (SQLite) Complete Schema
 PRAGMA foreign_keys = ON;
 
--- 0. Tenants Registry (Multi-tenant scalability foundation)
+-- 0. Tenants Registry (Multi-tenant isolation foundation)
 CREATE TABLE IF NOT EXISTS tenants (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   slug TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -17,8 +17,8 @@ VALUES (1, 'default', 'Fleet Secure Rentals', '', 1);
 -- 1. System Users (Drivers, Supervisors, Fleet Managers, Admins)
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
-  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
+  username TEXT NOT NULL COLLATE NOCASE,
   full_name TEXT NOT NULL,
   role TEXT NOT NULL CHECK (role IN ('DRIVER', 'SUPERVISOR', 'FLEET_MANAGER', 'ADMIN')),
   pin_hash TEXT NOT NULL,
@@ -26,17 +26,22 @@ CREATE TABLE IF NOT EXISTS users (
   must_change_pin INTEGER NOT NULL DEFAULT 1 CHECK (must_change_pin IN (0, 1)),
   driver_id INTEGER,
   temp_pin_enc TEXT,
-  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (tenant_id, username)
 );
 
+CREATE INDEX IF NOT EXISTS idx_users_tenant ON users(tenant_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_tenant_username ON users(tenant_id, LOWER(username));
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
+CREATE INDEX IF NOT EXISTS idx_users_username_lower ON users(LOWER(username));
+CREATE INDEX IF NOT EXISTS idx_users_tenant_role_active ON users(tenant_id, role, active);
 CREATE INDEX IF NOT EXISTS idx_users_role_active ON users(role, active);
--- idx_users_tenant & idx_users_driver_id are created in ensureInitialSeed after additive ALTER TABLE migration
+CREATE INDEX IF NOT EXISTS idx_users_driver_id ON users(driver_id);
 
 -- 2. Drivers Directory
 CREATE TABLE IF NOT EXISTS drivers (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   full_name TEXT NOT NULL,
   licence_number TEXT,
   licence_code TEXT,
@@ -56,14 +61,19 @@ CREATE TABLE IF NOT EXISTS drivers (
   created_by INTEGER REFERENCES users(id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_drivers_tenant ON drivers(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_drivers_tenant_active ON drivers(tenant_id, active);
 CREATE INDEX IF NOT EXISTS idx_drivers_active ON drivers(active);
 CREATE INDEX IF NOT EXISTS idx_drivers_licence_expiry ON drivers(licence_expiry);
--- idx_drivers_tenant, idx_drivers_user_id, and idx_drivers_tenant_licence_unique are created in ensureInitialSeed after additive ALTER TABLE migration
+CREATE INDEX IF NOT EXISTS idx_drivers_user_id ON drivers(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_drivers_tenant_licence_unique
+  ON drivers(tenant_id, UPPER(licence_number))
+  WHERE licence_number IS NOT NULL AND licence_number != '' AND licence_number NOT LIKE '__UNRECORDED__:%';
 
 -- 3. Vehicles Directory
 CREATE TABLE IF NOT EXISTS vehicles (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   reg_number TEXT NOT NULL COLLATE NOCASE,
   vehicle_type TEXT NOT NULL,
   vehicle_class TEXT NOT NULL CHECK (vehicle_class IN ('ECONOMY', 'HEAVY')),
@@ -82,14 +92,16 @@ CREATE TABLE IF NOT EXISTS vehicles (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+CREATE INDEX IF NOT EXISTS idx_vehicles_tenant ON vehicles(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_vehicles_tenant_active ON vehicles(tenant_id, active);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_vehicles_tenant_reg ON vehicles(tenant_id, UPPER(reg_number));
 CREATE INDEX IF NOT EXISTS idx_vehicles_active ON vehicles(active);
 CREATE INDEX IF NOT EXISTS idx_vehicles_condition ON vehicles(condition);
--- idx_vehicles_tenant and idx_vehicles_tenant_reg are created in ensureInitialSeed after additive ALTER TABLE migration
 
 -- 4. Trips (Immutable header created on OUT, status transitions OPEN -> CLOSED on IN)
 CREATE TABLE IF NOT EXISTS trips (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   trip_type TEXT NOT NULL CHECK (trip_type IN ('HIRE', 'ERRAND')),
   vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
   driver_id INTEGER NOT NULL REFERENCES drivers(id),
@@ -103,15 +115,22 @@ CREATE TABLE IF NOT EXISTS trips (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+CREATE INDEX IF NOT EXISTS idx_trips_tenant ON trips(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_trips_tenant_status ON trips(tenant_id, status, id DESC);
+CREATE INDEX IF NOT EXISTS idx_trips_tenant_type_status ON trips(tenant_id, trip_type, status);
+CREATE INDEX IF NOT EXISTS idx_trips_tenant_vehicle_status ON trips(tenant_id, vehicle_id, status);
+CREATE INDEX IF NOT EXISTS idx_trips_tenant_driver_status ON trips(tenant_id, driver_id, status);
+CREATE INDEX IF NOT EXISTS idx_trips_tenant_created_at ON trips(tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_trips_tenant_checklist ON trips(tenant_id, checklist_id);
 CREATE INDEX IF NOT EXISTS idx_trips_status ON trips(status);
 CREATE INDEX IF NOT EXISTS idx_trips_vehicle_status ON trips(vehicle_id, status);
--- idx_trips_tenant is created in ensureInitialSeed after additive ALTER TABLE migration
 CREATE INDEX IF NOT EXISTS idx_trips_driver_status ON trips(driver_id, status);
 CREATE INDEX IF NOT EXISTS idx_trips_created_at ON trips(created_at);
 
 -- 5. Trip Out Records (Append-only, immutable; dashboard_photo_out auto-purged after 90 days)
 CREATE TABLE IF NOT EXISTS trip_out (
   trip_id INTEGER PRIMARY KEY REFERENCES trips(id),
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   out_at TEXT NOT NULL,
   device_time TEXT,
   received_at TEXT NOT NULL,
@@ -127,9 +146,18 @@ CREATE TABLE IF NOT EXISTS trip_out (
   recorded_by INTEGER NOT NULL REFERENCES users(id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_trip_out_tenant ON trip_out(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_trip_out_tenant_trip ON trip_out(tenant_id, trip_id);
+CREATE INDEX IF NOT EXISTS idx_trip_out_tenant_out_at ON trip_out(tenant_id, out_at DESC);
+CREATE INDEX IF NOT EXISTS idx_trip_out_tenant_recorded_by ON trip_out(tenant_id, recorded_by);
+CREATE INDEX IF NOT EXISTS idx_trip_out_tenant_photo_retention
+  ON trip_out(tenant_id, dashboard_photo_out_at)
+  WHERE dashboard_photo_out IS NOT NULL;
+
 -- 6. Trip In Records (Append-only, immutable; dashboard_photo_in auto-purged after 90 days)
 CREATE TABLE IF NOT EXISTS trip_in (
   trip_id INTEGER PRIMARY KEY REFERENCES trips(id),
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   in_at TEXT NOT NULL,
   device_time TEXT,
   received_at TEXT NOT NULL,
@@ -148,10 +176,18 @@ CREATE TABLE IF NOT EXISTS trip_in (
   flags TEXT NOT NULL DEFAULT '[]'
 );
 
+CREATE INDEX IF NOT EXISTS idx_trip_in_tenant ON trip_in(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_trip_in_tenant_trip ON trip_in(tenant_id, trip_id);
+CREATE INDEX IF NOT EXISTS idx_trip_in_tenant_in_at ON trip_in(tenant_id, in_at DESC);
+CREATE INDEX IF NOT EXISTS idx_trip_in_tenant_recorded_by ON trip_in(tenant_id, recorded_by);
+CREATE INDEX IF NOT EXISTS idx_trip_in_tenant_photo_retention
+  ON trip_in(tenant_id, dashboard_photo_in_at)
+  WHERE dashboard_photo_in IS NOT NULL;
+
 -- 7. Corrections (Append-only supervisor/admin adjustment records; originals stay intact)
 CREATE TABLE IF NOT EXISTS corrections (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   target_table TEXT NOT NULL CHECK (target_table IN ('trips', 'trip_out', 'trip_in')),
   target_id INTEGER NOT NULL,
   field_changes TEXT NOT NULL,
@@ -160,12 +196,14 @@ CREATE TABLE IF NOT EXISTS corrections (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+CREATE INDEX IF NOT EXISTS idx_corrections_tenant ON corrections(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_corrections_tenant_target ON corrections(tenant_id, target_table, target_id);
 CREATE INDEX IF NOT EXISTS idx_corrections_target ON corrections(target_table, target_id);
 
 -- 8. Audit Log (Append-only tamper-evident SHA-256 hash chain)
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   ts TEXT NOT NULL,
   user_id INTEGER REFERENCES users(id),
   username TEXT NOT NULL DEFAULT 'system',
@@ -181,14 +219,14 @@ CREATE TABLE IF NOT EXISTS audit_log (
   hash TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_audit_log_tenant ON audit_log(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log(ts);
 CREATE INDEX IF NOT EXISTS idx_audit_log_entity ON audit_log(entity, entity_id);
--- idx_audit_log_tenant is created in ensureInitialSeed after additive ALTER TABLE migration
 CREATE INDEX IF NOT EXISTS idx_audit_log_user ON audit_log(user_id);
 
 -- 9. System Settings
 CREATE TABLE IF NOT EXISTS settings (
-  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   key TEXT NOT NULL,
   value TEXT NOT NULL,
   PRIMARY KEY (tenant_id, key)
@@ -197,19 +235,20 @@ CREATE TABLE IF NOT EXISTS settings (
 -- 10. Notification Recipients
 CREATE TABLE IF NOT EXISTS notification_recipients (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   user_id INTEGER NOT NULL REFERENCES users(id),
   channel TEXT NOT NULL CHECK (channel IN ('IN_APP', 'EMAIL', 'WHATSAPP', 'PUSH')),
   destination TEXT NOT NULL DEFAULT '',
   active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
 );
 
+CREATE INDEX IF NOT EXISTS idx_notification_recipients_tenant ON notification_recipients(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_notif_recipients_active ON notification_recipients(active, channel);
 
 -- 11. Notifications Inbox
 CREATE TABLE IF NOT EXISTS notifications (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   recipient_user_id INTEGER NOT NULL REFERENCES users(id),
   event_type TEXT NOT NULL,
   priority TEXT NOT NULL DEFAULT 'NORMAL' CHECK (priority IN ('NORMAL', 'HIGH')),
@@ -221,8 +260,10 @@ CREATE TABLE IF NOT EXISTS notifications (
   read_at TEXT
 );
 
+CREATE INDEX IF NOT EXISTS idx_notifications_tenant ON notifications(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_tenant_inbox ON notifications(tenant_id, recipient_user_id, read_at, id DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_subhire ON notifications(tenant_id, event_type, subhire_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_recipient ON notifications(recipient_user_id, read_at, created_at);
--- idx_notifications_tenant & idx_notifications_subhire are created in ensureInitialSeed after additive ALTER TABLE migration
 
 -- 12. Login & API Request Rate Limit Tracking (D1-backed across stateless workers)
 CREATE TABLE IF NOT EXISTS login_attempts (
@@ -242,7 +283,7 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 -- 13. Vehicle Mechanical & Service History Logs
 CREATE TABLE IF NOT EXISTS vehicle_maintenance_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
   record_type TEXT NOT NULL CHECK (record_type IN ('MECHANICAL', 'SERVICE')),
   service_date TEXT NOT NULL,
@@ -256,12 +297,13 @@ CREATE TABLE IF NOT EXISTS vehicle_maintenance_logs (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+CREATE INDEX IF NOT EXISTS idx_vehicle_maintenance_logs_tenant ON vehicle_maintenance_logs(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_maint_vehicle_date ON vehicle_maintenance_logs(vehicle_id, service_date);
 
 -- 14. Garage Visits (Fleet Manager submits, Admin approves/rejects)
 CREATE TABLE IF NOT EXISTS garage_visits (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
   visit_date TEXT NOT NULL,
   workshop_name TEXT NOT NULL,
@@ -283,12 +325,13 @@ CREATE TABLE IF NOT EXISTS garage_visits (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+CREATE INDEX IF NOT EXISTS idx_garage_visits_tenant ON garage_visits(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_garage_vehicle ON garage_visits(vehicle_id, approval_status);
 
 -- 15. Parts & Service Kits Purchase Requests (Fleet Manager submits, Admin authorizes)
 CREATE TABLE IF NOT EXISTS parts_purchase_requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   request_date TEXT NOT NULL,
   vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
   parts_required TEXT NOT NULL,
@@ -307,12 +350,13 @@ CREATE TABLE IF NOT EXISTS parts_purchase_requests (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+CREATE INDEX IF NOT EXISTS idx_parts_purchase_requests_tenant ON parts_purchase_requests(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_parts_vehicle_status ON parts_purchase_requests(vehicle_id, status);
 
 -- 16. Checklist Item Templates (Seeded 25 paper slip rows + admin-customizable)
 CREATE TABLE IF NOT EXISTS checklist_item_templates (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   code TEXT NOT NULL,
   label TEXT NOT NULL,
   category TEXT NOT NULL DEFAULT 'Inspection',
@@ -337,12 +381,13 @@ CREATE TABLE IF NOT EXISTS checklist_item_templates (
   UNIQUE (tenant_id, code)
 );
 
+CREATE INDEX IF NOT EXISTS idx_checklist_item_templates_tenant ON checklist_item_templates(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_chk_tpl_active_order ON checklist_item_templates(active, sort_order);
 
 -- 17. Digital Vehicle Checklists
 CREATE TABLE IF NOT EXISTS checklists (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   trip_id INTEGER REFERENCES trips(id),
   vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
   status TEXT NOT NULL DEFAULT 'out' CHECK (status IN ('out', 'completed')),
@@ -380,15 +425,18 @@ CREATE TABLE IF NOT EXISTS checklists (
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+CREATE INDEX IF NOT EXISTS idx_checklists_tenant ON checklists(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_checklists_tenant_status ON checklists(tenant_id, status, deleted_at, id DESC);
+CREATE INDEX IF NOT EXISTS idx_checklists_tenant_trip ON checklists(tenant_id, trip_id, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_checklists_status ON checklists(status, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_checklists_reg ON checklists(reg_number, hire_date);
--- idx_checklists_tenant is created in ensureInitialSeed after additive ALTER TABLE migration
 CREATE INDEX IF NOT EXISTS idx_checklists_vehicle ON checklists(vehicle_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_checklists_trip ON checklists(trip_id);
 
 -- 18. Checklist Inspection Items
 CREATE TABLE IF NOT EXISTS checklist_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   checklist_id INTEGER NOT NULL REFERENCES checklists(id) ON DELETE CASCADE,
   template_id INTEGER REFERENCES checklist_item_templates(id),
   custom_label TEXT NOT NULL,
@@ -413,12 +461,14 @@ CREATE TABLE IF NOT EXISTS checklist_items (
   photo_data_url TEXT
 );
 
+CREATE INDEX IF NOT EXISTS idx_checklist_items_tenant ON checklist_items(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_checklist_items_tenant_parent ON checklist_items(tenant_id, checklist_id, sort_order, id);
 CREATE INDEX IF NOT EXISTS idx_checklist_items_parent ON checklist_items(checklist_id, sort_order);
 
 -- 19. Subhired Vehicles Received From External Subhirers (dashboard_photo_* auto-purged after 90 days)
 CREATE TABLE IF NOT EXISTS subhire_receipts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
   checklist_id INTEGER REFERENCES checklists(id),
   subhirer_name TEXT NOT NULL,
@@ -451,7 +501,107 @@ CREATE TABLE IF NOT EXISTS subhire_receipts (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+CREATE INDEX IF NOT EXISTS idx_subhires_tenant ON subhire_receipts(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_subhires_tenant_status ON subhire_receipts(tenant_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_subhires_vehicle ON subhire_receipts(vehicle_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_subhires_checklist ON subhire_receipts(checklist_id);
--- idx_subhires_tenant is created in ensureInitialSeed after additive ALTER TABLE migration
 CREATE INDEX IF NOT EXISTS idx_subhires_status ON subhire_receipts(status, created_at);
+
+-- Cross-table tenant consistency enforcement triggers (blocks cross-tenant links at the DB layer)
+CREATE TRIGGER IF NOT EXISTS trg_trips_tenant_match_insert
+BEFORE INSERT ON trips
+FOR EACH ROW
+BEGIN
+  SELECT CASE
+    WHEN COALESCE((SELECT tenant_id FROM vehicles WHERE id = NEW.vehicle_id), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant vehicle reference forbidden on trips')
+    WHEN COALESCE((SELECT tenant_id FROM drivers WHERE id = NEW.driver_id), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant driver reference forbidden on trips')
+    WHEN NEW.checklist_id IS NOT NULL
+      AND COALESCE((SELECT tenant_id FROM checklists WHERE id = NEW.checklist_id), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant checklist reference forbidden on trips')
+  END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_trips_tenant_match_update
+BEFORE UPDATE OF tenant_id, vehicle_id, driver_id, checklist_id ON trips
+FOR EACH ROW
+BEGIN
+  SELECT CASE
+    WHEN COALESCE((SELECT tenant_id FROM vehicles WHERE id = NEW.vehicle_id), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant vehicle reference forbidden on trips')
+    WHEN COALESCE((SELECT tenant_id FROM drivers WHERE id = NEW.driver_id), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant driver reference forbidden on trips')
+    WHEN NEW.checklist_id IS NOT NULL
+      AND COALESCE((SELECT tenant_id FROM checklists WHERE id = NEW.checklist_id), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant checklist reference forbidden on trips')
+  END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_trip_out_tenant_match_insert
+BEFORE INSERT ON trip_out
+FOR EACH ROW
+BEGIN
+  SELECT CASE
+    WHEN COALESCE((SELECT tenant_id FROM trips WHERE id = NEW.trip_id), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant trip reference forbidden on trip_out')
+    WHEN COALESCE((SELECT tenant_id FROM users WHERE id = NEW.recorded_by), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant user reference forbidden on trip_out')
+  END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_trip_out_tenant_match_update
+BEFORE UPDATE OF tenant_id, trip_id, recorded_by ON trip_out
+FOR EACH ROW
+BEGIN
+  SELECT CASE
+    WHEN COALESCE((SELECT tenant_id FROM trips WHERE id = NEW.trip_id), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant trip reference forbidden on trip_out')
+    WHEN COALESCE((SELECT tenant_id FROM users WHERE id = NEW.recorded_by), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant user reference forbidden on trip_out')
+  END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_trip_in_tenant_match_insert
+BEFORE INSERT ON trip_in
+FOR EACH ROW
+BEGIN
+  SELECT CASE
+    WHEN COALESCE((SELECT tenant_id FROM trips WHERE id = NEW.trip_id), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant trip reference forbidden on trip_in')
+    WHEN COALESCE((SELECT tenant_id FROM users WHERE id = NEW.recorded_by), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant user reference forbidden on trip_in')
+  END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_trip_in_tenant_match_update
+BEFORE UPDATE OF tenant_id, trip_id, recorded_by ON trip_in
+FOR EACH ROW
+BEGIN
+  SELECT CASE
+    WHEN COALESCE((SELECT tenant_id FROM trips WHERE id = NEW.trip_id), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant trip reference forbidden on trip_in')
+    WHEN COALESCE((SELECT tenant_id FROM users WHERE id = NEW.recorded_by), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant user reference forbidden on trip_in')
+  END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_checklist_items_tenant_match_insert
+BEFORE INSERT ON checklist_items
+FOR EACH ROW
+BEGIN
+  SELECT CASE
+    WHEN COALESCE((SELECT tenant_id FROM checklists WHERE id = NEW.checklist_id), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant checklist reference forbidden on checklist_items')
+  END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_checklist_items_tenant_match_update
+BEFORE UPDATE OF tenant_id, checklist_id ON checklist_items
+FOR EACH ROW
+BEGIN
+  SELECT CASE
+    WHEN COALESCE((SELECT tenant_id FROM checklists WHERE id = NEW.checklist_id), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant checklist reference forbidden on checklist_items')
+  END;
+END;

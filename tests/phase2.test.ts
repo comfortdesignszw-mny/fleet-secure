@@ -216,8 +216,8 @@ test('Vehicles and Drivers CRUD, auto class mapping, derived status, and RBAC', 
   // 5. Simulate an OPEN HIRE trip in DB -> verify derived status switches to "Out on Hire"
   await db
     .prepare(
-      `INSERT INTO trips (trip_type, vehicle_id, driver_id, status, client_name)
-       VALUES ('HIRE', ?, ?, 'OPEN', 'Acme Client')`
+      `INSERT INTO trips (tenant_id, trip_type, vehicle_id, driver_id, status, client_name)
+       VALUES (1, 'HIRE', ?, ?, 'OPEN', 'Acme Client')`
     )
     .bind(sedanData.vehicle.id, drvPayload.driver.id)
     .run();

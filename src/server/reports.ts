@@ -141,8 +141,8 @@ async function buildReportDataset(
       FROM trips t
       JOIN vehicles v ON v.id = t.vehicle_id AND v.tenant_id = t.tenant_id
       JOIN drivers d ON d.id = t.driver_id AND d.tenant_id = t.tenant_id
-      JOIN trip_out tout ON tout.trip_id = t.id
-      LEFT JOIN trip_in tin ON tin.trip_id = t.id
+      JOIN trip_out tout ON tout.trip_id = t.id AND tout.tenant_id = t.tenant_id
+      LEFT JOIN trip_in tin ON tin.trip_id = t.id AND tin.tenant_id = t.tenant_id
       LEFT JOIN checklists chk ON chk.id = COALESCE(t.checklist_id, (
         SELECT c2.id FROM checklists c2
         WHERE c2.trip_id = t.id AND c2.tenant_id = t.tenant_id AND c2.deleted_at IS NULL
@@ -261,7 +261,7 @@ async function buildReportDataset(
                 ot.trip_type AS open_trip_type,
                 (SELECT COUNT(*) FROM trips t WHERE t.vehicle_id = v.id AND t.tenant_id = v.tenant_id) AS trip_count,
                 (SELECT COALESCE(SUM(tin.total_mileage), 0)
-                 FROM trips t JOIN trip_in tin ON tin.trip_id = t.id
+                 FROM trips t JOIN trip_in tin ON tin.trip_id = t.id AND tin.tenant_id = t.tenant_id
                  WHERE t.vehicle_id = v.id AND t.tenant_id = v.tenant_id) AS total_trip_mileage
          FROM vehicles v
          LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.tenant_id = v.tenant_id AND ot.status = 'OPEN'

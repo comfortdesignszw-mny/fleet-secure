@@ -28,6 +28,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
   // Sign-in state
   const [username, setUsername] = useState('');
   const [pin, setPin] = useState('');
+  const [loginCompany, setLoginCompany] = useState('');
+  const [showCompanyField, setShowCompanyField] = useState(false);
   const [showPin, setShowPin] = useState(false);
 
   // Admin / company sign-up state
@@ -74,10 +76,17 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
 
     setLoading(true);
     try {
-      const { user } = await api.login(username.trim(), pin);
+      const { user } = await api.login(
+        username.trim(),
+        pin,
+        showCompanyField ? loginCompany.trim() : undefined
+      );
       onSuccess(user);
     } catch (err) {
       if (err instanceof ApiError) {
+        if (err.requiresCompany) {
+          setShowCompanyField(true);
+        }
         setError(err.message);
       } else {
         setError('Unable to reach the server. Check your internet connection and try again.');
@@ -259,6 +268,55 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
                   </button>
                 </div>
               </div>
+
+              {showCompanyField ? (
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="login-company"
+                      className="block text-sm font-semibold text-blue-950"
+                    >
+                      Company Name or Code
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCompanyField(false);
+                        setLoginCompany('');
+                      }}
+                      className="text-xs font-medium text-blue-700 hover:text-cyan-700"
+                    >
+                      Hide
+                    </button>
+                  </div>
+                  <div className="relative mt-1.5">
+                    <Building2
+                      className="pointer-events-none absolute left-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-blue-500"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="login-company"
+                      name="company"
+                      type="text"
+                      autoComplete="organization"
+                      value={loginCompany}
+                      onChange={(e) => setLoginCompany(e.target.value)}
+                      placeholder="e.g. Zambezi Executive Car Hire"
+                      className="cyan-glow-input block w-full min-h-[48px] rounded-xl border border-blue-200 bg-white pl-11 pr-4 text-base text-slate-900 placeholder:text-slate-400"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="-mt-2 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setShowCompanyField(true)}
+                    className="text-xs font-semibold text-blue-700 hover:text-cyan-700"
+                  >
+                    Sign in with Company Name
+                  </button>
+                </div>
+              )}
 
               <p className="rounded-xl border border-blue-100 bg-blue-50/60 px-3.5 py-2.5 text-xs leading-relaxed text-slate-700">
                 By putting your credentials and logging in, you agree to the{' '}

@@ -111,8 +111,8 @@ export function registerDashboardRoutes(
        FROM trips t
        JOIN vehicles v ON v.id = t.vehicle_id AND v.tenant_id = t.tenant_id
        JOIN drivers d ON d.id = t.driver_id AND d.tenant_id = t.tenant_id
-       JOIN trip_out tout ON tout.trip_id = t.id
-       LEFT JOIN trip_in tin ON tin.trip_id = t.id
+       JOIN trip_out tout ON tout.trip_id = t.id AND tout.tenant_id = t.tenant_id
+       LEFT JOIN trip_in tin ON tin.trip_id = t.id AND tin.tenant_id = t.tenant_id
        WHERE t.tenant_id = ?
        ORDER BY tout.out_at ASC`
     )

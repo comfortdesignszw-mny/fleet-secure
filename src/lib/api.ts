@@ -53,9 +53,11 @@ import { notifyMaintenanceUpdated, requestNotificationsRefresh } from './pushNot
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  requiresCompany?: boolean;
+  constructor(message: string, status: number, requiresCompany = false) {
     super(message);
     this.status = status;
+    this.requiresCompany = requiresCompany;
   }
 }
 
@@ -267,7 +269,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       typeof data.error === 'string' && data.error.trim()
         ? data.error
         : 'Something went wrong. Please try again.';
-    throw new ApiError(msg, res.status);
+    throw new ApiError(msg, res.status, data.requiresCompany === true);
   }
 
   return data as T;
@@ -327,11 +329,15 @@ export const api = {
       { method: 'POST' }
     ),
 
-  login: async (username: string, pin: string) => {
+  login: async (username: string, pin: string, company?: string) => {
     const prev = getCachedUser();
     const res = await request<{ user: UserPublic; sessionToken?: string }>('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ username, pin }),
+      body: JSON.stringify({
+        username,
+        pin,
+        ...(company?.trim() ? { company: company.trim() } : {}),
+      }),
     });
     if (!prev || computeCacheScope(prev) !== computeCacheScope(res.user)) {
       setCachedSettings(null);

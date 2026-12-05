@@ -194,7 +194,7 @@ test('Legacy drivers schema auto-migrates nullable licence_number and cert colum
 
   // Inserting a driver with NULL licence_number now succeeds cleanly
   await db
-    .prepare('INSERT INTO drivers (full_name, licence_number, phone) VALUES (?, NULL, ?)')
+    .prepare('INSERT INTO drivers (tenant_id, full_name, licence_number, phone) VALUES (1, ?, NULL, ?)')
     .bind('No Licence Driver', '+263771000002')
     .run();
 });

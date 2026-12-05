@@ -104,7 +104,14 @@ export class LocalD1Adapter implements D1DatabaseLike {
 }
 
 export function createLocalDatabase(dbFilePath = path.resolve(process.cwd(), 'fleet_secure.db')): LocalD1Adapter {
-  const schemaPath = path.resolve(process.cwd(), 'schema.sql');
-  const schemaSql = fs.readFileSync(schemaPath, 'utf-8');
-  return new LocalD1Adapter(dbFilePath, schemaSql);
+  const db = new LocalD1Adapter(dbFilePath);
+  const existingUsersTable = db.raw
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users' LIMIT 1")
+    .get() as { name?: string } | undefined;
+  if (!existingUsersTable) {
+    const schemaPath = path.resolve(process.cwd(), 'schema.sql');
+    const schemaSql = fs.readFileSync(schemaPath, 'utf-8');
+    db.raw.exec(schemaSql);
+  }
+  return db;
 }

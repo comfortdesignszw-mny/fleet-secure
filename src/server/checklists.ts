@@ -379,8 +379,8 @@ async function fetchChecklistDetail(
   if (!row) return null;
 
   const { results: itemRows } = await db
-    .prepare('SELECT * FROM checklist_items WHERE checklist_id = ? ORDER BY sort_order ASC, id ASC')
-    .bind(checklistId)
+    .prepare('SELECT * FROM checklist_items WHERE checklist_id = ? AND tenant_id = ? ORDER BY sort_order ASC, id ASC')
+    .bind(checklistId, tenantId)
     .all<Record<string, unknown>>();
 
   const summary = mapChecklistSummaryRow(row);
@@ -1041,10 +1041,11 @@ export function registerChecklistRoutes(
 
     for (const item of validatedItems) {
       await c.env.DB.prepare(
-        `INSERT INTO checklist_items (checklist_id, template_id, custom_label, input_type, options_json, sort_order, value_out_json, value_in_json, note, photo_data_url)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`
+        `INSERT INTO checklist_items (tenant_id, checklist_id, template_id, custom_label, input_type, options_json, sort_order, value_out_json, value_in_json, note, photo_data_url)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`
       )
         .bind(
+          tenantId,
           checklistId,
           item.template_id,
           item.custom_label,
@@ -1202,17 +1203,18 @@ export function registerChecklistRoutes(
     }
 
     const maxRow = await c.env.DB.prepare(
-      'SELECT COALESCE(MAX(sort_order), 0) AS max_sort FROM checklist_items WHERE checklist_id = ?'
+      'SELECT COALESCE(MAX(sort_order), 0) AS max_sort FROM checklist_items WHERE checklist_id = ? AND tenant_id = ?'
     )
-      .bind(checklistId)
+      .bind(checklistId, tenantId)
       .first<{ max_sort: number }>();
     const sortOrder = Number(maxRow?.max_sort ?? 0) + 1;
 
     const ins = await c.env.DB.prepare(
-      `INSERT INTO checklist_items (checklist_id, template_id, custom_label, input_type, options_json, sort_order, value_out_json, value_in_json, note)
-       VALUES (?, NULL, ?, ?, ?, ?, ?, NULL, ?)`
+      `INSERT INTO checklist_items (tenant_id, checklist_id, template_id, custom_label, input_type, options_json, sort_order, value_out_json, value_in_json, note)
+       VALUES (?, ?, NULL, ?, ?, ?, ?, ?, NULL, ?)`
     )
       .bind(
+        tenantId,
         checklistId,
         label,
         inputType,
@@ -1223,8 +1225,8 @@ export function registerChecklistRoutes(
       )
       .run();
 
-    const itemRow = await c.env.DB.prepare('SELECT * FROM checklist_items WHERE id = ?')
-      .bind(ins.meta.last_row_id)
+    const itemRow = await c.env.DB.prepare('SELECT * FROM checklist_items WHERE id = ? AND tenant_id = ?')
+      .bind(ins.meta.last_row_id, tenantId)
       .first<Record<string, unknown>>();
     const item = mapChecklistItemRow(itemRow!);
 
@@ -1364,23 +1366,24 @@ export function registerChecklistRoutes(
 
         const nextNote = upd.note !== undefined ? String(upd.note).trim() : origItem.note;
         await c.env.DB.prepare(
-          'UPDATE checklist_items SET value_in_json = ?, note = ?, photo_data_url = ? WHERE id = ? AND checklist_id = ?'
+          'UPDATE checklist_items SET value_in_json = ?, note = ?, photo_data_url = ? WHERE id = ? AND checklist_id = ? AND tenant_id = ?'
         )
           .bind(
             JSON.stringify(upd.value_in ?? {}),
             nextNote,
             photoCheck.value,
             origItem.id,
-            checklistId
+            checklistId,
+            tenantId
           )
           .run();
       }
     }
 
     const refreshedItemsRows = await c.env.DB.prepare(
-      'SELECT * FROM checklist_items WHERE checklist_id = ? ORDER BY sort_order ASC, id ASC'
+      'SELECT * FROM checklist_items WHERE checklist_id = ? AND tenant_id = ? ORDER BY sort_order ASC, id ASC'
     )
-      .bind(checklistId)
+      .bind(checklistId, tenantId)
       .all<Record<string, unknown>>();
     const updatedItems = refreshedItemsRows.results.map(mapChecklistItemRow);
 
