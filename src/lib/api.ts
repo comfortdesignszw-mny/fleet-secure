@@ -27,10 +27,12 @@ import type {
   GarageVisit,
   GarageVisitStatus,
   MaintenanceRecordType,
+  MentionableUser,
   NightLogReminderStatus,
   NotificationChannel,
   NotificationRecipient,
   NotificationRecord,
+  OccurrenceBookBatchConfirmResult,
   OccurrenceBookEntry,
   PartsPurchaseRequest,
   ReleaseSubhirePayload,
@@ -1194,14 +1196,26 @@ export const api = {
       method: 'POST',
     }),
 
+  confirmOccurrenceBookReadBatch: (entryIds?: number[]) =>
+    request<OccurrenceBookBatchConfirmResult>('/occurrence-book/confirm-read-batch', {
+      method: 'POST',
+      body: JSON.stringify(entryIds ? { entry_ids: entryIds } : {}),
+    }),
+
   // ---------------- ANNOUNCEMENTS & NOTICES ----------------
+  listMentionableUsers: () =>
+    request<{ items: MentionableUser[] }>('/announcements/mentionable-users'),
+
   listAnnouncements: () => request<{ items: AnnouncementItem[] }>('/announcements'),
 
-  createAnnouncement: (payload: CreateAnnouncementPayload) =>
-    request<{ announcement: AnnouncementItem }>('/announcements', {
+  createAnnouncement: async (payload: CreateAnnouncementPayload) => {
+    const res = await request<{ announcement: AnnouncementItem }>('/announcements', {
       method: 'POST',
       body: JSON.stringify(payload),
-    }),
+    });
+    requestNotificationsRefresh();
+    return res;
+  },
 
   toggleAnnouncementPin: (id: number, pinned: boolean) =>
     request<{ announcement: AnnouncementItem }>(`/announcements/${id}/pin`, {
@@ -1214,11 +1228,17 @@ export const api = {
       method: 'DELETE',
     }),
 
-  replyAnnouncement: (id: number, body: string) =>
-    request<{ reply: AnnouncementReply }>(`/announcements/${id}/replies`, {
+  replyAnnouncement: async (id: number, body: string, tagged_user_ids?: number[]) => {
+    const res = await request<{ reply: AnnouncementReply }>(`/announcements/${id}/replies`, {
       method: 'POST',
-      body: JSON.stringify({ body }),
-    }),
+      body: JSON.stringify({
+        body,
+        ...(tagged_user_ids && tagged_user_ids.length > 0 ? { tagged_user_ids } : {}),
+      }),
+    });
+    requestNotificationsRefresh();
+    return res;
+  },
 
   reactAnnouncement: (id: number, reaction: AnnouncementReactionType | null) =>
     request<{
@@ -1235,3 +1255,4 @@ export const api = {
       method: 'POST',
     }),
 };
+

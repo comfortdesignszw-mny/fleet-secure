@@ -340,3 +340,16 @@ export async function compressCompanyLogo(file: Blob): Promise<string> {
   const res = await compressCompanyLogoDetailed(file);
   return res.dataUrl;
 }
+
+export async function compressAnnouncementPhoto(file: Blob): Promise<string> {
+  if (file.type === 'image/svg+xml') {
+    throw new Error('SVG files cannot be uploaded as announcement photos. Please use PNG, JPEG, WEBP, or GIF.');
+  }
+  return compressImageFileToDataUrl(file, {
+    maxDimension: 1200,
+    quality: 0.78,
+    preserveTransparency: false,
+    maxDataUrlLength: 420_000,
+  });
+}
+

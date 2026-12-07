@@ -303,17 +303,13 @@ export default function App() {
   // Apply deep-linked notification route from URL or Service Worker click once user session is ready
   useEffect(() => {
     if (!user || user.must_change_pin || !pendingNotificationLink) return;
-    const isAlertUser =
-      user.role === 'SUPERVISOR' || user.role === 'FLEET_MANAGER' || user.role === 'ADMIN';
-    if (isAlertUser) {
-      setSection('notifications');
-      setSelectedNotificationId(pendingNotificationLink.notificationId);
-      setSelectedTripId(null);
-      setSelectedVehicleId(null);
-      setSelectedChecklistId(null);
-      setMobileMenuOpen(false);
-      requestNotificationsRefresh();
-    }
+    setSection('notifications');
+    setSelectedNotificationId(pendingNotificationLink.notificationId);
+    setSelectedTripId(null);
+    setSelectedVehicleId(null);
+    setSelectedChecklistId(null);
+    setMobileMenuOpen(false);
+    requestNotificationsRefresh();
     setPendingNotificationLink(null);
     if (typeof window !== 'undefined' && window.location.search.includes('section=notifications')) {
       window.history.replaceState({}, '', window.location.pathname || '/');
@@ -334,10 +330,6 @@ export default function App() {
         setPendingNotificationLink({ notificationId: cleanId });
         return;
       }
-
-      const isAlertUser =
-        user.role === 'SUPERVISOR' || user.role === 'FLEET_MANAGER' || user.role === 'ADMIN';
-      if (!isAlertUser) return;
 
       setSection('notifications');
       setSelectedNotificationId(cleanId);
@@ -373,13 +365,6 @@ export default function App() {
 
   useEffect(() => {
     if (!user || user.must_change_pin || !isOnline) return;
-    const isAlertUser =
-      user.role === 'SUPERVISOR' || user.role === 'FLEET_MANAGER' || user.role === 'ADMIN';
-    if (!isAlertUser) {
-      setUnreadNotifications(0);
-      setHighUnreadNotifications(0);
-      return;
-    }
 
     if (user.role !== 'SUPERVISOR') {
       setNightLogReminder(null);
@@ -503,7 +488,7 @@ export default function App() {
   }
 
   const isSupervisorOrAdmin = user.role === 'SUPERVISOR' || user.role === 'ADMIN';
-  const isAlertRecipient = isSupervisorOrAdmin || user.role === 'FLEET_MANAGER';
+  const isAlertRecipient = true;
   const isAdmin = user.role === 'ADMIN';
 
   const navItems: {
@@ -1236,12 +1221,14 @@ export default function App() {
           )}
           {!user.must_change_pin && section === 'notifications' && isAlertRecipient && (
             <NotificationsView
+              userRole={user.role}
               focusedNotificationId={selectedNotificationId}
               onClearFocusedNotification={() => setSelectedNotificationId(null)}
               onOpenTrip={(tid) => navigateTo('trips', tid)}
               onOpenChecklists={() => navigateTo('checklists')}
               onOpenMaintenance={() => navigateTo('maintenance')}
               onOpenNightLog={() => navigateTo('night_log')}
+              onOpenAnnouncements={() => navigateTo('announcements')}
               onUnreadCountChanged={(cnt) => {
                 setUnreadNotifications(cnt);
                 if (cnt === 0) setHighUnreadNotifications(0);

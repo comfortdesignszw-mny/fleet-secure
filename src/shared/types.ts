@@ -1141,12 +1141,21 @@ export function evaluateChecklistVehicleMatch(
 
 export type AvailableNaChoice = 'Available' | 'N/A';
 
+export type NightLogTripStatus =
+  | 'IN_YARD'
+  | 'OUT_ON_HIRE'
+  | 'OUT_ON_ERRAND'
+  | 'NOT_ON_YARD';
+
 export interface VehicleNightLogTemplateRow {
   vehicle_id: number;
   reg_number: string;
   make_model: string;
   vehicle_type: string;
   derived_status: DerivedStatus;
+  open_trip_id: number | null;
+  open_trip_type: TripType | null;
+  open_trip_label: string | null;
 }
 
 export interface VehicleNightLogEntry {
@@ -1155,12 +1164,15 @@ export interface VehicleNightLogEntry {
   vehicle_id: number;
   reg_number: string;
   make_model: string;
-  doors_locked: boolean;
-  car_radio: AvailableNaChoice;
-  spare_wheel: AvailableNaChoice;
-  wheel_covers_all: boolean;
+  in_yard: boolean;
+  trip_status: NightLogTripStatus;
+  trip_id: number | null;
+  doors_locked: boolean | null;
+  car_radio: AvailableNaChoice | null;
+  spare_wheel: AvailableNaChoice | null;
+  wheel_covers_all: boolean | null;
   wheel_covers_count: number | null;
-  wheel_caps_all: boolean;
+  wheel_caps_all: boolean | null;
   wheel_caps_count: number | null;
   remarks: string;
 }
@@ -1173,6 +1185,10 @@ export interface VehicleNightLogRecord {
   submitted_by_user_id: number;
   submitted_by_name: string;
   vehicle_count: number;
+  total_fleet: number;
+  vehicles_in_yard: number;
+  vehicles_out_on_trip: number;
+  vehicles_unlocked: number;
   notes: string;
   created_at: string;
   entries: VehicleNightLogEntry[];
@@ -1180,12 +1196,15 @@ export interface VehicleNightLogRecord {
 
 export interface CreateVehicleNightLogEntryInput {
   vehicle_id: number;
-  doors_locked: boolean;
-  car_radio: AvailableNaChoice;
-  spare_wheel: AvailableNaChoice;
-  wheel_covers_all: boolean;
+  in_yard?: boolean;
+  trip_status?: NightLogTripStatus;
+  trip_id?: number | null;
+  doors_locked: boolean | null;
+  car_radio: AvailableNaChoice | null;
+  spare_wheel: AvailableNaChoice | null;
+  wheel_covers_all: boolean | null;
   wheel_covers_count: number | null;
-  wheel_caps_all: boolean;
+  wheel_caps_all: boolean | null;
   wheel_caps_count: number | null;
   remarks?: string;
 }
@@ -1227,10 +1246,22 @@ export interface CreateOccurrenceBookPayload {
   report_text: string;
 }
 
+export interface OccurrenceBookBatchConfirmResult {
+  updatedCount: number;
+  entries: OccurrenceBookEntry[];
+}
+
 // ==================== ANNOUNCEMENTS & NOTICES ====================
 
 export type AnnouncementPriority = 'NORMAL' | 'IMPORTANT' | 'URGENT';
 export type AnnouncementReactionType = 'LIKE' | 'DISLIKE';
+
+export interface MentionableUser {
+  id: number;
+  username: string;
+  full_name: string;
+  role: Role;
+}
 
 export interface AnnouncementReply {
   id: number;
@@ -1239,6 +1270,7 @@ export interface AnnouncementReply {
   author_name: string;
   author_role: Role;
   body: string;
+  tagged_user_ids: number[];
   created_at: string;
 }
 
@@ -1247,6 +1279,8 @@ export interface AnnouncementItem {
   tenant_id: number;
   title: string;
   body: string;
+  images: string[];
+  tagged_user_ids: number[];
   priority: AnnouncementPriority;
   pinned: boolean;
   share_count: number;
@@ -1267,6 +1301,13 @@ export interface CreateAnnouncementPayload {
   body: string;
   priority?: AnnouncementPriority;
   pinned?: boolean;
+  images?: string[];
+  tagged_user_ids?: number[];
+}
+
+export interface ReplyAnnouncementPayload {
+  body: string;
+  tagged_user_ids?: number[];
 }
 
 

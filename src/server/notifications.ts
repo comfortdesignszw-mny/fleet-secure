@@ -26,6 +26,7 @@ export interface DispatchOptions {
   waitUntil?: (promise: Promise<unknown>) => void;
   roles?: Role[];
   tenantId?: number;
+  excludeUserIds?: number[];
 }
 
 const VALID_CHANNELS: readonly NotificationChannel[] = ['IN_APP', 'EMAIL', 'WHATSAPP', 'PUSH'];
@@ -190,7 +191,11 @@ export async function notifyManagersInApp(
       .bind(tenantId, ...targetRoles)
       .all<{ id: number }>();
 
+    const excluded = new Set(
+      (options?.excludeUserIds ?? []).filter((id) => Number.isInteger(id) && id > 0)
+    );
     for (const row of results) {
+      if (excluded.has(Number(row.id))) continue;
       await db
         .prepare(
           `INSERT INTO notifications (tenant_id, recipient_user_id, event_type, priority, title, body, trip_id, subhire_id)
@@ -217,6 +222,116 @@ export async function notifyManagersInApp(
     }
   } catch (err) {
     console.error('Failed to queue manager notification:', err);
+  }
+}
+
+/**
+ * Queues an in-app notification strictly for specific active user IDs belonging to `tenantId`.
+ * Guarantees zero cross-tenant or untagged recipient leakage.
+ */
+export async function notifySpecificUsersInApp(
+  db: D1DatabaseLike,
+  recipientUserIds: number[],
+  input: ManagerNotificationInput,
+  options?: {
+    env?: AppEnv;
+    waitUntil?: (promise: Promise<unknown>) => void;
+    tenantId?: number;
+  }
+): Promise<number[]> {
+  try {
+    const tenantId = options?.tenantId ?? 1;
+    const uniqueIds = Array.from(
+      new Set(recipientUserIds.map(Number).filter((id) => Number.isInteger(id) && id > 0))
+    );
+    if (uniqueIds.length === 0) return [];
+
+    const placeholders = uniqueIds.map(() => '?').join(', ');
+    const { results: validRecipients } = await db
+      .prepare(
+        `SELECT DISTINCT u.id
+         FROM users u
+         LEFT JOIN notification_recipients nr
+           ON nr.user_id = u.id AND nr.tenant_id = u.tenant_id AND nr.channel = 'IN_APP'
+         WHERE u.tenant_id = ?
+           AND u.active = 1
+           AND u.id IN (${placeholders})
+           AND (nr.id IS NULL OR nr.active = 1)`
+      )
+      .bind(tenantId, ...uniqueIds)
+      .all<{ id: number }>();
+
+    if (validRecipients.length === 0) return [];
+
+    const deliveredIds: number[] = [];
+    for (const row of validRecipients) {
+      const uid = Number(row.id);
+      await db
+        .prepare(
+          `INSERT INTO notifications (tenant_id, recipient_user_id, event_type, priority, title, body, trip_id, subhire_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          tenantId,
+          uid,
+          input.eventType,
+          input.priority ?? 'NORMAL',
+          input.title,
+          input.body,
+          input.tripId ?? null,
+          input.subhireId ?? null
+        )
+        .run();
+      deliveredIds.push(uid);
+    }
+
+    const validPlaceholders = deliveredIds.map(() => '?').join(', ');
+    const externalWork = (async () => {
+      try {
+        const { results: extRecipients } = await db
+          .prepare(
+            `SELECT nr.channel, nr.destination
+             FROM notification_recipients nr
+             JOIN users u ON u.id = nr.user_id
+             WHERE nr.tenant_id = ?
+               AND u.tenant_id = ?
+               AND nr.active = 1
+               AND u.active = 1
+               AND u.id IN (${validPlaceholders})
+               AND nr.channel IN ('EMAIL', 'WHATSAPP')
+               AND TRIM(nr.destination) != ''`
+          )
+          .bind(tenantId, tenantId, ...deliveredIds)
+          .all<{ channel: NotificationChannel; destination: string }>();
+
+        const prefix = input.priority === 'HIGH' ? '[HIGH PRIORITY] ' : '';
+        const subject = `${prefix}Fleet Secure — ${input.title}`;
+        const text = `${input.title}\n\n${input.body}`;
+
+        await Promise.allSettled(
+          extRecipients.map(async (r) => {
+            if (r.channel === 'EMAIL') {
+              await sendEmailNotification({ to: r.destination, subject, text, env: options?.env });
+            } else if (r.channel === 'WHATSAPP') {
+              await sendWhatsApp(r.destination, `${subject}\n${input.body}`);
+            }
+          })
+        );
+      } catch (err) {
+        console.error('Specific user external dispatch error:', err);
+      }
+    })();
+
+    if (options?.waitUntil) {
+      options.waitUntil(externalWork);
+    } else {
+      void externalWork;
+    }
+
+    return deliveredIds;
+  } catch (err) {
+    console.error('Failed to queue specific-user notification:', err);
+    return [];
   }
 }
 
@@ -1096,12 +1211,11 @@ export function registerNotificationRoutes(
 ) {
   const { requireAuth, requirePinChanged, requireRole, getClientIp, getUserAgent } = deps;
 
-  // ---------------- INBOX (SUPERVISOR / FLEET_MANAGER / ADMIN) ----------------
+  // ---------------- INBOX (ALL SIGNED-IN ROLES SCOPED STRICTLY TO OWN USER ID & TENANT) ----------------
   app.get(
     '/notifications/unread-count',
     requireAuth,
     requirePinChanged(),
-    requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const user = c.get('user')!;
       const tenantId = user.tenant_id ?? 1;
@@ -1162,7 +1276,6 @@ export function registerNotificationRoutes(
     '/notifications',
     requireAuth,
     requirePinChanged(),
-    requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const user = c.get('user')!;
       const tenantId = user.tenant_id ?? 1;
@@ -1243,7 +1356,6 @@ export function registerNotificationRoutes(
     '/notifications/read-all',
     requireAuth,
     requirePinChanged(),
-    requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const user = c.get('user')!;
       const tenantId = user.tenant_id ?? 1;
@@ -1262,7 +1374,6 @@ export function registerNotificationRoutes(
     '/notifications/:id/read',
     requireAuth,
     requirePinChanged(),
-    requireRole(['SUPERVISOR', 'FLEET_MANAGER', 'ADMIN']),
     async (c) => {
       const user = c.get('user')!;
       const tenantId = user.tenant_id ?? 1;

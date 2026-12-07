@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   Calendar,
+  CheckCheck,
   CheckCircle2,
   Clock,
   Printer,
@@ -35,6 +36,7 @@ export const OccurrenceBookView: React.FC<OccurrenceBookViewProps> = ({
 }) => {
   const [items, setItems] = useState<OccurrenceBookEntry[]>([]);
   const [pendingCount, setPendingCount] = useState(0);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [reportText, setReportText] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFilter, setDateFilter] = useState('');
@@ -43,6 +45,7 @@ export const OccurrenceBookView: React.FC<OccurrenceBookViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [confirmingId, setConfirmingId] = useState<number | null>(null);
+  const [batchConfirming, setBatchConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -60,6 +63,9 @@ export const OccurrenceBookView: React.FC<OccurrenceBookViewProps> = ({
       });
       setItems(res.items);
       setPendingCount(res.pendingCount);
+      setSelectedIds((prev) =>
+        prev.filter((id) => res.items.some((it) => it.id === id && !it.read_confirmed))
+      );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not load Occurrence Book entries.');
     } finally {
@@ -75,6 +81,28 @@ export const OccurrenceBookView: React.FC<OccurrenceBookViewProps> = ({
     const maxNum = items.reduce((max, item) => Math.max(max, item.entry_number), 0);
     return maxNum + 1;
   }, [items]);
+
+  const pendingInView = useMemo(
+    () => items.filter((it) => !it.read_confirmed),
+    [items]
+  );
+
+  const allPendingSelected =
+    pendingInView.length > 0 && pendingInView.every((it) => selectedIds.includes(it.id));
+
+  const toggleSelectEntry = (id: number) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllPending = () => {
+    if (allPendingSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(pendingInView.map((it) => it.id));
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,6 +137,7 @@ export const OccurrenceBookView: React.FC<OccurrenceBookViewProps> = ({
     try {
       const res = await api.confirmOccurrenceBookRead(entry.id);
       setItems((prev) => prev.map((it) => (it.id === entry.id ? res.entry : it)));
+      setSelectedIds((prev) => prev.filter((id) => id !== entry.id));
       setPendingCount((prev) => Math.max(0, prev - 1));
       setNotice(
         `OB Entry #${res.entry.entry_number} marked as Read and checked by ${res.entry.read_confirmed_by_name}.`
@@ -117,6 +146,36 @@ export const OccurrenceBookView: React.FC<OccurrenceBookViewProps> = ({
       setError(err instanceof ApiError ? err.message : 'Could not confirm Occurrence Book entry.');
     } finally {
       setConfirmingId(null);
+    }
+  };
+
+  const handleBatchConfirm = async (mode: 'selected' | 'all') => {
+    if (!isAdmin) return;
+    if (mode === 'selected' && selectedIds.length === 0) return;
+    if (mode === 'all' && pendingCount === 0) return;
+
+    setBatchConfirming(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.confirmOccurrenceBookReadBatch(
+        mode === 'selected' ? selectedIds : undefined
+      );
+      setSelectedIds([]);
+      setNotice(
+        res.updatedCount > 0
+          ? `Marked ${res.updatedCount} Occurrence Book ${res.updatedCount === 1 ? 'entry' : 'entries'} as Read and checked by ${currentUser.full_name}.`
+          : 'All selected entries were already confirmed.'
+      );
+      await load();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Could not batch-confirm Occurrence Book entries.'
+      );
+    } finally {
+      setBatchConfirming(false);
     }
   };
 
@@ -130,7 +189,7 @@ export const OccurrenceBookView: React.FC<OccurrenceBookViewProps> = ({
             <span>Occurrence Book (OB)</span>
           </h1>
           <p className="mt-1 text-sm sm:text-base text-slate-600">
-            Sequential daily security &amp; operations incident log with automatic writer attribution and Administrator read sign-off.
+            Sequential daily security &amp; operations incident log with automatic writer attribution and Administrator single or batch read sign-off.
           </p>
         </div>
 
@@ -221,7 +280,7 @@ export const OccurrenceBookView: React.FC<OccurrenceBookViewProps> = ({
           </label>
           <textarea
             id="ob-report-text"
-            rows={6}
+            rows={5}
             maxLength={10000}
             required
             value={reportText}
@@ -307,6 +366,56 @@ export const OccurrenceBookView: React.FC<OccurrenceBookViewProps> = ({
         </div>
       </div>
 
+      {/* Admin Batch / Mark All Read & Checked Toolbar */}
+      {isAdmin && pendingCount > 0 && (
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-cyan-200 bg-cyan-50/50 px-4 py-3 print:hidden">
+          <div className="flex flex-wrap items-center gap-3">
+            {pendingInView.length > 0 && (
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs sm:text-sm font-semibold text-blue-950">
+                <input
+                  type="checkbox"
+                  checked={allPendingSelected}
+                  onChange={toggleSelectAllPending}
+                  className="h-4 w-4 rounded border-blue-300 accent-cyan-600"
+                />
+                <span>Select All Pending in View ({pendingInView.length})</span>
+              </label>
+            )}
+            <span className="text-xs font-mono tabular-nums text-slate-600">
+              {selectedIds.length} selected · {pendingCount} pending total
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleBatchConfirm('selected')}
+              disabled={batchConfirming || selectedIds.length === 0}
+              className="cyan-glow-outline inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-blue-200 bg-white px-4 text-xs font-semibold text-blue-950 disabled:opacity-50 whitespace-nowrap"
+            >
+              <CheckCircle2 className="h-4 w-4 text-cyan-600" aria-hidden="true" />
+              <span>
+                Mark Selected Read &amp; Checked ({selectedIds.length})
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleBatchConfirm('all')}
+              disabled={batchConfirming || pendingCount === 0}
+              className="cyan-glow-btn inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
+            >
+              <CheckCheck className="h-4 w-4" aria-hidden="true" />
+              <span>
+                {batchConfirming
+                  ? 'Confirming...'
+                  : `Mark All Read & Checked (${pendingCount})`}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* OB Entries Ledger */}
       {loading && items.length === 0 ? (
         <div className="rounded-2xl border border-blue-200/80 bg-white p-8 text-center text-sm text-slate-500">
@@ -322,86 +431,100 @@ export const OccurrenceBookView: React.FC<OccurrenceBookViewProps> = ({
         </div>
       ) : (
         <div className="space-y-3">
-          {items.map((entry) => (
-            <article
-              key={entry.id}
-              className={`rounded-2xl border p-5 shadow-xs space-y-3 ${
-                entry.read_confirmed
-                  ? 'border-blue-200/80 bg-white'
-                  : 'border-amber-300 bg-amber-50/25'
-              }`}
-            >
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-b border-blue-100 pb-2.5">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                  <span className="font-mono text-sm font-bold text-blue-950 tabular-nums">
-                    OB Entry #{entry.entry_number}
-                  </span>
-                  <span className="text-slate-400">·</span>
-                  <span className="font-mono tabular-nums text-slate-600">
-                    {formatHarareTime(entry.occurred_at)}
-                  </span>
-                  <span className="text-slate-400">·</span>
-                  <span className="font-medium text-blue-900">
-                    Entry written by <strong>{entry.reported_by_name}</strong>
-                  </span>
+          {items.map((entry) => {
+            const isSelected = selectedIds.includes(entry.id);
+            return (
+              <article
+                key={entry.id}
+                className={`rounded-2xl border p-5 shadow-xs space-y-3 ${
+                  entry.read_confirmed
+                    ? 'border-blue-200/80 bg-white'
+                    : isSelected
+                      ? 'border-cyan-500 bg-cyan-50/30'
+                      : 'border-amber-300 bg-amber-50/25'
+                }`}
+              >
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-b border-blue-100 pb-2.5">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                    {!entry.read_confirmed && isAdmin && (
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectEntry(entry.id)}
+                        aria-label={`Select OB Entry #${entry.entry_number} for batch check`}
+                        className="h-4 w-4 rounded border-blue-300 accent-cyan-600 print:hidden"
+                      />
+                    )}
+                    <span className="font-mono text-sm font-bold text-blue-950 tabular-nums">
+                      OB Entry #{entry.entry_number}
+                    </span>
+                    <span className="text-slate-400">·</span>
+                    <span className="font-mono tabular-nums text-slate-600">
+                      {formatHarareTime(entry.occurred_at)}
+                    </span>
+                    <span className="text-slate-400">·</span>
+                    <span className="font-medium text-blue-900">
+                      Entry written by <strong>{entry.reported_by_name}</strong>
+                    </span>
+                  </div>
+
+                  <div className="text-xs font-semibold shrink-0">
+                    {entry.read_confirmed ? (
+                      <span className="inline-flex items-center gap-1.5 text-emerald-700">
+                        <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                        <span>Read &amp; Checked</span>
+                      </span>
+                    ) : (
+                      <span className="text-amber-800">Pending Admin Review</span>
+                    )}
+                  </div>
                 </div>
 
-                <div className="text-xs font-semibold shrink-0">
+                <div className="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
+                  {entry.report_text}
+                </div>
+
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between pt-2 border-t border-slate-100 text-xs">
                   {entry.read_confirmed ? (
-                    <span className="inline-flex items-center gap-1.5 text-emerald-700">
-                      <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                      <span>Read &amp; Checked</span>
-                    </span>
+                    <div className="inline-flex items-center gap-1.5 font-medium text-emerald-800">
+                      <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
+                      <span>
+                        Read and checked by <strong>{entry.read_confirmed_by_name}</strong>
+                        {entry.read_confirmed_at && (
+                          <>
+                            {' '}·{' '}
+                            <span className="font-mono tabular-nums">
+                              {formatHarareTime(entry.read_confirmed_at)}
+                            </span>
+                          </>
+                        )}
+                      </span>
+                    </div>
                   ) : (
-                    <span className="text-amber-800">Pending Admin Review</span>
+                    <div className="text-slate-500">
+                      Awaiting assigned Administrator confirmation.
+                    </div>
+                  )}
+
+                  {!entry.read_confirmed && isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => void handleConfirmRead(entry)}
+                      disabled={confirmingId === entry.id}
+                      className="cyan-glow-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-4 text-xs font-semibold disabled:opacity-60 whitespace-nowrap print:hidden"
+                    >
+                      <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                      <span>
+                        {confirmingId === entry.id
+                          ? 'Confirming...'
+                          : 'Mark Read & Checked'}
+                      </span>
+                    </button>
                   )}
                 </div>
-              </div>
-
-              <div className="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
-                {entry.report_text}
-              </div>
-
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between pt-2 border-t border-slate-100 text-xs">
-                {entry.read_confirmed ? (
-                  <div className="inline-flex items-center gap-1.5 font-medium text-emerald-800">
-                    <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
-                    <span>
-                      Read and checked by <strong>{entry.read_confirmed_by_name}</strong>
-                      {entry.read_confirmed_at && (
-                        <>
-                          {' '}·{' '}
-                          <span className="font-mono tabular-nums">
-                            {formatHarareTime(entry.read_confirmed_at)}
-                          </span>
-                        </>
-                      )}
-                    </span>
-                  </div>
-                ) : (
-                  <div className="text-slate-500">
-                    Awaiting assigned Administrator confirmation.
-                  </div>
-                )}
-
-                {!entry.read_confirmed && isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => void handleConfirmRead(entry)}
-                    disabled={confirmingId === entry.id}
-                    className="cyan-glow-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-4 text-xs font-semibold disabled:opacity-60 whitespace-nowrap print:hidden"
-                  >
-                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                    <span>
-                      {confirmingId === entry.id
-                        ? 'Confirming...'
-                        : 'Mark Read & Checked'}
-                    </span>
-                  </button>
-                )}
-              </div>
-            </article>
-          ))}
+              </article>
+            );
+          })}
         </div>
       )}
     </div>

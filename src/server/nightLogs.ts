@@ -5,6 +5,8 @@ import {
   type CreateVehicleNightLogPayload,
   type DerivedStatus,
   type NightLogReminderStatus,
+  type NightLogTripStatus,
+  type TripType,
   type UserPublic,
   type VehicleNightLogEntry,
   type VehicleNightLogRecord,
@@ -65,22 +67,54 @@ export async function getNightLogReminderStatusForTenant(
   };
 }
 
+function normalizeTripStatus(raw: unknown, inYard: boolean): NightLogTripStatus {
+  if (
+    raw === 'IN_YARD' ||
+    raw === 'OUT_ON_HIRE' ||
+    raw === 'OUT_ON_ERRAND' ||
+    raw === 'NOT_ON_YARD'
+  ) {
+    return raw;
+  }
+  return inYard ? 'IN_YARD' : 'NOT_ON_YARD';
+}
+
 function mapEntryRow(row: Record<string, unknown>): VehicleNightLogEntry {
+  const inYard = row.in_yard === undefined || row.in_yard === null ? true : Number(row.in_yard) === 1;
   return {
     id: Number(row.id),
     night_log_id: Number(row.night_log_id),
     vehicle_id: Number(row.vehicle_id),
     reg_number: String(row.reg_number),
     make_model: String(row.make_model),
-    doors_locked: Number(row.doors_locked) === 1,
-    car_radio: row.car_radio === 'N/A' ? 'N/A' : 'Available',
-    spare_wheel: row.spare_wheel === 'N/A' ? 'N/A' : 'Available',
-    wheel_covers_all: Number(row.wheel_covers_all) === 1,
+    in_yard: inYard,
+    trip_status: normalizeTripStatus(row.trip_status, inYard),
+    trip_id:
+      row.trip_id !== null && row.trip_id !== undefined ? Number(row.trip_id) : null,
+    doors_locked:
+      row.doors_locked !== null && row.doors_locked !== undefined
+        ? Number(row.doors_locked) === 1
+        : null,
+    car_radio:
+      row.car_radio === 'Available' || row.car_radio === 'N/A'
+        ? (row.car_radio as AvailableNaChoice)
+        : null,
+    spare_wheel:
+      row.spare_wheel === 'Available' || row.spare_wheel === 'N/A'
+        ? (row.spare_wheel as AvailableNaChoice)
+        : null,
+    wheel_covers_all:
+      row.wheel_covers_all !== null && row.wheel_covers_all !== undefined
+        ? Number(row.wheel_covers_all) === 1
+        : null,
     wheel_covers_count:
       row.wheel_covers_count !== null && row.wheel_covers_count !== undefined
         ? Number(row.wheel_covers_count)
         : null,
-    wheel_caps_all: Number(row.wheel_caps_all) === 1,
+    wheel_caps_all:
+      row.wheel_caps_all !== null && row.wheel_caps_all !== undefined
+        ? Number(row.wheel_caps_all) === 1
+        : null,
     wheel_caps_count:
       row.wheel_caps_count !== null && row.wheel_caps_count !== undefined
         ? Number(row.wheel_caps_count)
@@ -135,18 +169,45 @@ async function fetchNightLogsWithEntries(
     entriesByLogId.set(mapped.night_log_id, list);
   }
 
-  return headerRows.map((h) => ({
-    id: Number(h.id),
-    tenant_id: Number(h.tenant_id),
-    log_date: String(h.log_date),
-    logged_at: String(h.logged_at),
-    submitted_by_user_id: Number(h.submitted_by_user_id),
-    submitted_by_name: String(h.submitted_by_name),
-    vehicle_count: Number(h.vehicle_count),
-    notes: String(h.notes ?? ''),
-    created_at: String(h.created_at),
-    entries: entriesByLogId.get(Number(h.id)) ?? [],
-  }));
+  return headerRows.map((h) => {
+    const entries = entriesByLogId.get(Number(h.id)) ?? [];
+    const fallbackInYard = entries.filter((e) => e.in_yard).length;
+    const fallbackOut = entries.filter(
+      (e) => e.trip_status === 'OUT_ON_HIRE' || e.trip_status === 'OUT_ON_ERRAND'
+    ).length;
+    const fallbackUnlocked = entries.filter(
+      (e) => e.in_yard && e.doors_locked === false
+    ).length;
+
+    return {
+      id: Number(h.id),
+      tenant_id: Number(h.tenant_id),
+      log_date: String(h.log_date),
+      logged_at: String(h.logged_at),
+      submitted_by_user_id: Number(h.submitted_by_user_id),
+      submitted_by_name: String(h.submitted_by_name),
+      vehicle_count: Number(h.vehicle_count ?? fallbackInYard),
+      total_fleet:
+        h.total_fleet !== undefined && h.total_fleet !== null && Number(h.total_fleet) > 0
+          ? Number(h.total_fleet)
+          : Math.max(entries.length, Number(h.vehicle_count ?? 0)),
+      vehicles_in_yard:
+        h.vehicles_in_yard !== undefined && h.vehicles_in_yard !== null
+          ? Number(h.vehicles_in_yard)
+          : fallbackInYard,
+      vehicles_out_on_trip:
+        h.vehicles_out_on_trip !== undefined && h.vehicles_out_on_trip !== null
+          ? Number(h.vehicles_out_on_trip)
+          : fallbackOut,
+      vehicles_unlocked:
+        h.vehicles_unlocked !== undefined && h.vehicles_unlocked !== null
+          ? Number(h.vehicles_unlocked)
+          : fallbackUnlocked,
+      notes: String(h.notes ?? ''),
+      created_at: String(h.created_at),
+      entries,
+    };
+  });
 }
 
 export function registerNightLogRoutes(
@@ -155,7 +216,7 @@ export function registerNightLogRoutes(
 ) {
   const { requireAuth, requirePinChanged, requireRole, getClientIp, getUserAgent } = deps;
 
-  // Lookup all active vehicles in tenant's directory for the Daily Vehicle Night Log form
+  // Lookup all active vehicles in tenant's directory with active open Hire / Errand detection
   app.get(
     '/night-logs/template',
     requireAuth,
@@ -170,12 +231,13 @@ export function registerNightLogRoutes(
 
       const { results: rows } = await c.env.DB.prepare(
         `SELECT v.id, v.reg_number, v.make_model, v.vehicle_type,
+                ot.id AS open_trip_id,
                 ot.trip_type AS open_trip_type
          FROM vehicles v
          LEFT JOIN trips ot
            ON ot.vehicle_id = v.id AND ot.tenant_id = v.tenant_id AND ot.status = 'OPEN'
          WHERE v.tenant_id = ? AND v.active = 1
-         ORDER BY v.reg_number ASC`
+         ORDER BY v.reg_number ASC, ot.id DESC`
       )
         .bind(tenantId)
         .all<{
@@ -183,6 +245,7 @@ export function registerNightLogRoutes(
           reg_number: string;
           make_model: string;
           vehicle_type: string;
+          open_trip_id: number | null;
           open_trip_type: string | null;
         }>();
 
@@ -191,18 +254,32 @@ export function registerNightLogRoutes(
       for (const r of rows) {
         if (seenIds.has(r.id)) continue;
         seenIds.add(r.id);
+        const openTripType: TripType | null =
+          r.open_trip_type === 'HIRE' || r.open_trip_type === 'ERRAND'
+            ? r.open_trip_type
+            : null;
         const derived_status: DerivedStatus =
-          r.open_trip_type === 'HIRE'
+          openTripType === 'HIRE'
             ? 'Out on Hire'
-            : r.open_trip_type === 'ERRAND'
+            : openTripType === 'ERRAND'
               ? 'Out on Errand'
               : 'Available';
+        const open_trip_label =
+          openTripType === 'HIRE'
+            ? `${r.reg_number} out on Hire`
+            : openTripType === 'ERRAND'
+              ? `${r.reg_number} out on Errands`
+              : null;
+
         vehicles.push({
           vehicle_id: r.id,
           reg_number: r.reg_number,
           make_model: r.make_model,
           vehicle_type: r.vehicle_type,
           derived_status,
+          open_trip_id: r.open_trip_id !== null && r.open_trip_id !== undefined ? Number(r.open_trip_id) : null,
+          open_trip_type: openTripType,
+          open_trip_label,
         });
       }
 
@@ -284,7 +361,7 @@ export function registerNightLogRoutes(
 
       if (!Array.isArray(body.entries) || body.entries.length === 0) {
         return c.json(
-          { error: 'At least one vehicle inspection row is required for the Night Log.' },
+          { error: 'At least one vehicle row is required for the Night Log.' },
           400
         );
       }
@@ -300,6 +377,20 @@ export function registerNightLogRoutes(
         .bind(tenantId)
         .all<{ id: number; reg_number: string; make_model: string }>();
 
+      const { results: openTrips } = await c.env.DB.prepare(
+        `SELECT id, vehicle_id, trip_type FROM trips WHERE tenant_id = ? AND status = 'OPEN' ORDER BY id DESC`
+      )
+        .bind(tenantId)
+        .all<{ id: number; vehicle_id: number; trip_type: TripType }>();
+
+      const openTripByVehicle = new Map<number, { id: number; trip_type: TripType }>();
+      for (const t of openTrips) {
+        const vid = Number(t.vehicle_id);
+        if (!openTripByVehicle.has(vid)) {
+          openTripByVehicle.set(vid, { id: Number(t.id), trip_type: t.trip_type });
+        }
+      }
+
       const vehicleMap = new Map(tenantVehicles.map((v) => [Number(v.id), v]));
       const seenVehicleIds = new Set<number>();
 
@@ -307,12 +398,15 @@ export function registerNightLogRoutes(
         vehicle_id: number;
         reg_number: string;
         make_model: string;
-        doors_locked: number;
-        car_radio: AvailableNaChoice;
-        spare_wheel: AvailableNaChoice;
-        wheel_covers_all: number;
+        in_yard: number;
+        trip_status: NightLogTripStatus;
+        trip_id: number | null;
+        doors_locked: number | null;
+        car_radio: AvailableNaChoice | null;
+        spare_wheel: AvailableNaChoice | null;
+        wheel_covers_all: number | null;
         wheel_covers_count: number | null;
-        wheel_caps_all: number;
+        wheel_caps_all: number | null;
         wheel_caps_count: number | null;
         remarks: string;
       }
@@ -337,9 +431,47 @@ export function registerNightLogRoutes(
           );
         }
 
+        const remarks = String(entry.remarks ?? '').trim();
+        if (remarks.length > 500) {
+          return c.json(
+            { error: `Remarks for ${vehicle.reg_number} must be 500 characters or fewer.` },
+            400
+          );
+        }
+
+        const activeTrip = openTripByVehicle.get(vehicleId);
+        const inYard = entry.in_yard !== undefined ? Boolean(entry.in_yard) : true;
+
+        if (!inYard) {
+          const tripStatus: NightLogTripStatus =
+            activeTrip?.trip_type === 'HIRE' || entry.trip_status === 'OUT_ON_HIRE'
+              ? 'OUT_ON_HIRE'
+              : activeTrip?.trip_type === 'ERRAND' || entry.trip_status === 'OUT_ON_ERRAND'
+                ? 'OUT_ON_ERRAND'
+                : 'NOT_ON_YARD';
+
+          validatedRows.push({
+            vehicle_id: vehicleId,
+            reg_number: vehicle.reg_number,
+            make_model: vehicle.make_model,
+            in_yard: 0,
+            trip_status: tripStatus,
+            trip_id: activeTrip?.id ?? null,
+            doors_locked: null,
+            car_radio: null,
+            spare_wheel: null,
+            wheel_covers_all: null,
+            wheel_covers_count: null,
+            wheel_caps_all: null,
+            wheel_caps_count: null,
+            remarks,
+          });
+          continue;
+        }
+
         if (typeof entry.doors_locked !== 'boolean') {
           return c.json(
-            { error: `Select Yes or No for Doors Locked on ${vehicle.reg_number}.` },
+            { error: `Select Yes or No for Doors Locked on ${vehicle.reg_number} (or remove from yard check).` },
             400
           );
         }
@@ -408,18 +540,13 @@ export function registerNightLogRoutes(
           capsCount = 4;
         }
 
-        const remarks = String(entry.remarks ?? '').trim();
-        if (remarks.length > 500) {
-          return c.json(
-            { error: `Remarks for ${vehicle.reg_number} must be 500 characters or fewer.` },
-            400
-          );
-        }
-
         validatedRows.push({
           vehicle_id: vehicleId,
           reg_number: vehicle.reg_number,
           make_model: vehicle.make_model,
+          in_yard: 1,
+          trip_status: 'IN_YARD',
+          trip_id: null,
           doors_locked: entry.doors_locked ? 1 : 0,
           car_radio: entry.car_radio,
           spare_wheel: entry.spare_wheel,
@@ -431,15 +558,41 @@ export function registerNightLogRoutes(
         });
       }
 
+      const totalFleet = tenantVehicles.length;
+      const vehiclesInYard = validatedRows.filter((r) => r.in_yard === 1).length;
+      const vehiclesOutOnTrip = Math.max(
+        openTripByVehicle.size,
+        validatedRows.filter(
+          (r) => r.in_yard === 0 && (r.trip_status === 'OUT_ON_HIRE' || r.trip_status === 'OUT_ON_ERRAND')
+        ).length
+      );
+      const vehiclesUnlocked = validatedRows.filter(
+        (r) => r.in_yard === 1 && r.doors_locked === 0
+      ).length;
+
       const now = new Date();
       const loggedAt = now.toISOString();
       const logDate = toHarareYmd(now);
 
       const headerRes = await c.env.DB.prepare(
-        `INSERT INTO vehicle_night_logs (tenant_id, log_date, logged_at, submitted_by_user_id, submitted_by_name, vehicle_count, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO vehicle_night_logs (
+           tenant_id, log_date, logged_at, submitted_by_user_id, submitted_by_name,
+           vehicle_count, total_fleet, vehicles_in_yard, vehicles_out_on_trip, vehicles_unlocked, notes
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-        .bind(tenantId, logDate, loggedAt, actor.id, actor.full_name, validatedRows.length, notes)
+        .bind(
+          tenantId,
+          logDate,
+          loggedAt,
+          actor.id,
+          actor.full_name,
+          vehiclesInYard,
+          totalFleet,
+          vehiclesInYard,
+          vehiclesOutOnTrip,
+          vehiclesUnlocked,
+          notes
+        )
         .run();
 
       const nightLogId = Number(headerRes.meta.last_row_id);
@@ -448,10 +601,11 @@ export function registerNightLogRoutes(
         await c.env.DB.prepare(
           `INSERT INTO vehicle_night_log_entries (
              tenant_id, night_log_id, vehicle_id, reg_number, make_model,
+             in_yard, trip_status, trip_id,
              doors_locked, car_radio, spare_wheel,
              wheel_covers_all, wheel_covers_count,
              wheel_caps_all, wheel_caps_count, remarks
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
           .bind(
             tenantId,
@@ -459,6 +613,9 @@ export function registerNightLogRoutes(
             row.vehicle_id,
             row.reg_number,
             row.make_model,
+            row.in_yard,
+            row.trip_status,
+            row.trip_id,
             row.doors_locked,
             row.car_radio,
             row.spare_wheel,
@@ -482,18 +639,20 @@ export function registerNightLogRoutes(
         newValue: {
           log_date: logDate,
           logged_at: loggedAt,
-          vehicle_count: validatedRows.length,
+          total_fleet: totalFleet,
+          vehicles_in_yard: vehiclesInYard,
+          vehicles_out_on_trip: vehiclesOutOnTrip,
+          vehicles_unlocked: vehiclesUnlocked,
           submitted_by_name: actor.full_name,
         },
         ip: getClientIp(c),
         userAgent: getUserAgent(c),
       });
 
-      const [createdLog] = await fetchNightLogsWithEntries(c.env.DB, tenantId, '', 10);
       const exactLog =
         (await fetchNightLogsWithEntries(c.env.DB, tenantId, logDate, 20)).find(
           (l) => l.id === nightLogId
-        ) ?? createdLog;
+        ) ?? (await fetchNightLogsWithEntries(c.env.DB, tenantId, '', 10))[0];
 
       return c.json({ log: exactLog }, 201);
     }

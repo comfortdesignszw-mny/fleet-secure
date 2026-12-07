@@ -616,6 +616,10 @@ CREATE TABLE IF NOT EXISTS vehicle_night_logs (
   submitted_by_user_id INTEGER NOT NULL REFERENCES users(id),
   submitted_by_name TEXT NOT NULL,
   vehicle_count INTEGER NOT NULL DEFAULT 0 CHECK (vehicle_count >= 0),
+  total_fleet INTEGER NOT NULL DEFAULT 0 CHECK (total_fleet >= 0),
+  vehicles_in_yard INTEGER NOT NULL DEFAULT 0 CHECK (vehicles_in_yard >= 0),
+  vehicles_out_on_trip INTEGER NOT NULL DEFAULT 0 CHECK (vehicles_out_on_trip >= 0),
+  vehicles_unlocked INTEGER NOT NULL DEFAULT 0 CHECK (vehicles_unlocked >= 0),
   notes TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
@@ -630,12 +634,15 @@ CREATE TABLE IF NOT EXISTS vehicle_night_log_entries (
   vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
   reg_number TEXT NOT NULL,
   make_model TEXT NOT NULL,
-  doors_locked INTEGER NOT NULL CHECK (doors_locked IN (0, 1)),
-  car_radio TEXT NOT NULL CHECK (car_radio IN ('Available', 'N/A')),
-  spare_wheel TEXT NOT NULL CHECK (spare_wheel IN ('Available', 'N/A')),
-  wheel_covers_all INTEGER NOT NULL CHECK (wheel_covers_all IN (0, 1)),
+  in_yard INTEGER NOT NULL DEFAULT 1 CHECK (in_yard IN (0, 1)),
+  trip_status TEXT NOT NULL DEFAULT 'IN_YARD' CHECK (trip_status IN ('IN_YARD', 'OUT_ON_HIRE', 'OUT_ON_ERRAND', 'NOT_ON_YARD')),
+  trip_id INTEGER REFERENCES trips(id),
+  doors_locked INTEGER CHECK (doors_locked IS NULL OR doors_locked IN (0, 1)),
+  car_radio TEXT CHECK (car_radio IS NULL OR car_radio IN ('Available', 'N/A')),
+  spare_wheel TEXT CHECK (spare_wheel IS NULL OR spare_wheel IN ('Available', 'N/A')),
+  wheel_covers_all INTEGER CHECK (wheel_covers_all IS NULL OR wheel_covers_all IN (0, 1)),
   wheel_covers_count INTEGER CHECK (wheel_covers_count IS NULL OR (wheel_covers_count >= 0 AND wheel_covers_count <= 20)),
-  wheel_caps_all INTEGER NOT NULL CHECK (wheel_caps_all IN (0, 1)),
+  wheel_caps_all INTEGER CHECK (wheel_caps_all IS NULL OR wheel_caps_all IN (0, 1)),
   wheel_caps_count INTEGER CHECK (wheel_caps_count IS NULL OR (wheel_caps_count >= 0 AND wheel_caps_count <= 20)),
   remarks TEXT NOT NULL DEFAULT '',
   UNIQUE (night_log_id, vehicle_id)
@@ -663,11 +670,14 @@ BEGIN
       THEN RAISE(ABORT, 'Cross-tenant night log reference forbidden on vehicle_night_log_entries')
     WHEN COALESCE((SELECT tenant_id FROM vehicles WHERE id = NEW.vehicle_id), -1) != NEW.tenant_id
       THEN RAISE(ABORT, 'Cross-tenant vehicle reference forbidden on vehicle_night_log_entries')
+    WHEN NEW.trip_id IS NOT NULL
+      AND COALESCE((SELECT tenant_id FROM trips WHERE id = NEW.trip_id), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant trip reference forbidden on vehicle_night_log_entries')
   END;
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_night_log_entries_tenant_match_update
-BEFORE UPDATE OF tenant_id, night_log_id, vehicle_id ON vehicle_night_log_entries
+BEFORE UPDATE OF tenant_id, night_log_id, vehicle_id, trip_id ON vehicle_night_log_entries
 FOR EACH ROW
 BEGIN
   SELECT CASE
@@ -675,6 +685,9 @@ BEGIN
       THEN RAISE(ABORT, 'Cross-tenant night log reference forbidden on vehicle_night_log_entries')
     WHEN COALESCE((SELECT tenant_id FROM vehicles WHERE id = NEW.vehicle_id), -1) != NEW.tenant_id
       THEN RAISE(ABORT, 'Cross-tenant vehicle reference forbidden on vehicle_night_log_entries')
+    WHEN NEW.trip_id IS NOT NULL
+      AND COALESCE((SELECT tenant_id FROM trips WHERE id = NEW.trip_id), -1) != NEW.tenant_id
+      THEN RAISE(ABORT, 'Cross-tenant trip reference forbidden on vehicle_night_log_entries')
   END;
 END;
 
@@ -734,6 +747,8 @@ CREATE TABLE IF NOT EXISTS announcements (
   tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
   title TEXT NOT NULL,
   body TEXT NOT NULL,
+  images_json TEXT NOT NULL DEFAULT '[]',
+  tagged_user_ids_json TEXT NOT NULL DEFAULT '[]',
   priority TEXT NOT NULL DEFAULT 'NORMAL' CHECK (priority IN ('NORMAL', 'IMPORTANT', 'URGENT')),
   pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
   share_count INTEGER NOT NULL DEFAULT 0 CHECK (share_count >= 0),
@@ -764,6 +779,7 @@ CREATE TABLE IF NOT EXISTS announcement_replies (
   author_name TEXT NOT NULL,
   author_role TEXT NOT NULL,
   body TEXT NOT NULL,
+  tagged_user_ids_json TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 

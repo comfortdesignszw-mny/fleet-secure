@@ -406,6 +406,10 @@ const SCHEMA_STATEMENTS = [
     submitted_by_user_id INTEGER NOT NULL REFERENCES users(id),
     submitted_by_name TEXT NOT NULL,
     vehicle_count INTEGER NOT NULL DEFAULT 0 CHECK (vehicle_count >= 0),
+    total_fleet INTEGER NOT NULL DEFAULT 0 CHECK (total_fleet >= 0),
+    vehicles_in_yard INTEGER NOT NULL DEFAULT 0 CHECK (vehicles_in_yard >= 0),
+    vehicles_out_on_trip INTEGER NOT NULL DEFAULT 0 CHECK (vehicles_out_on_trip >= 0),
+    vehicles_unlocked INTEGER NOT NULL DEFAULT 0 CHECK (vehicles_unlocked >= 0),
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   )`,
@@ -416,12 +420,15 @@ const SCHEMA_STATEMENTS = [
     vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
     reg_number TEXT NOT NULL,
     make_model TEXT NOT NULL,
-    doors_locked INTEGER NOT NULL CHECK (doors_locked IN (0, 1)),
-    car_radio TEXT NOT NULL CHECK (car_radio IN ('Available', 'N/A')),
-    spare_wheel TEXT NOT NULL CHECK (spare_wheel IN ('Available', 'N/A')),
-    wheel_covers_all INTEGER NOT NULL CHECK (wheel_covers_all IN (0, 1)),
+    in_yard INTEGER NOT NULL DEFAULT 1 CHECK (in_yard IN (0, 1)),
+    trip_status TEXT NOT NULL DEFAULT 'IN_YARD' CHECK (trip_status IN ('IN_YARD', 'OUT_ON_HIRE', 'OUT_ON_ERRAND', 'NOT_ON_YARD')),
+    trip_id INTEGER REFERENCES trips(id),
+    doors_locked INTEGER CHECK (doors_locked IS NULL OR doors_locked IN (0, 1)),
+    car_radio TEXT CHECK (car_radio IS NULL OR car_radio IN ('Available', 'N/A')),
+    spare_wheel TEXT CHECK (spare_wheel IS NULL OR spare_wheel IN ('Available', 'N/A')),
+    wheel_covers_all INTEGER CHECK (wheel_covers_all IS NULL OR wheel_covers_all IN (0, 1)),
     wheel_covers_count INTEGER CHECK (wheel_covers_count IS NULL OR (wheel_covers_count >= 0 AND wheel_covers_count <= 20)),
-    wheel_caps_all INTEGER NOT NULL CHECK (wheel_caps_all IN (0, 1)),
+    wheel_caps_all INTEGER CHECK (wheel_caps_all IS NULL OR wheel_caps_all IN (0, 1)),
     wheel_caps_count INTEGER CHECK (wheel_caps_count IS NULL OR (wheel_caps_count >= 0 AND wheel_caps_count <= 20)),
     remarks TEXT NOT NULL DEFAULT '',
     UNIQUE (night_log_id, vehicle_id)
@@ -447,6 +454,8 @@ const SCHEMA_STATEMENTS = [
     tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
     title TEXT NOT NULL,
     body TEXT NOT NULL,
+    images_json TEXT NOT NULL DEFAULT '[]',
+    tagged_user_ids_json TEXT NOT NULL DEFAULT '[]',
     priority TEXT NOT NULL DEFAULT 'NORMAL' CHECK (priority IN ('NORMAL', 'IMPORTANT', 'URGENT')),
     pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
     share_count INTEGER NOT NULL DEFAULT 0 CHECK (share_count >= 0),
@@ -464,6 +473,7 @@ const SCHEMA_STATEMENTS = [
     author_name TEXT NOT NULL,
     author_role TEXT NOT NULL,
     body TEXT NOT NULL,
+    tagged_user_ids_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   )`,
   `CREATE TABLE IF NOT EXISTS announcement_reactions (
@@ -1616,6 +1626,108 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     }
   }
 
+  // Upgrade existing Night Log & Announcements tables cleanly if running against a pre-Phase 21 database
+  try {
+    const nlMeta = await getTableMeta(db, 'vehicle_night_logs');
+    const addedNightCols: Array<[string, string]> = [
+      ['total_fleet', 'ALTER TABLE vehicle_night_logs ADD COLUMN total_fleet INTEGER NOT NULL DEFAULT 0 CHECK (total_fleet >= 0)'],
+      ['vehicles_in_yard', 'ALTER TABLE vehicle_night_logs ADD COLUMN vehicles_in_yard INTEGER NOT NULL DEFAULT 0 CHECK (vehicles_in_yard >= 0)'],
+      ['vehicles_out_on_trip', 'ALTER TABLE vehicle_night_logs ADD COLUMN vehicles_out_on_trip INTEGER NOT NULL DEFAULT 0 CHECK (vehicles_out_on_trip >= 0)'],
+      ['vehicles_unlocked', 'ALTER TABLE vehicle_night_logs ADD COLUMN vehicles_unlocked INTEGER NOT NULL DEFAULT 0 CHECK (vehicles_unlocked >= 0)'],
+    ];
+    let backfilledNl = false;
+    for (const [col, sql] of addedNightCols) {
+      if (!nlMeta.colMap.has(col)) {
+        await db.prepare(sql).run();
+        backfilledNl = true;
+      }
+    }
+    if (backfilledNl) {
+      await db
+        .prepare(
+          `UPDATE vehicle_night_logs
+           SET total_fleet = vehicle_count,
+               vehicles_in_yard = vehicle_count
+           WHERE total_fleet = 0 AND vehicles_in_yard = 0 AND vehicle_count > 0`
+        )
+        .run();
+    }
+
+    const annMeta = await getTableMeta(db, 'announcements');
+    if (!annMeta.colMap.has('images_json')) {
+      await db.prepare("ALTER TABLE announcements ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'").run();
+    }
+    if (!annMeta.colMap.has('tagged_user_ids_json')) {
+      await db.prepare("ALTER TABLE announcements ADD COLUMN tagged_user_ids_json TEXT NOT NULL DEFAULT '[]'").run();
+    }
+
+    const repMeta = await getTableMeta(db, 'announcement_replies');
+    if (!repMeta.colMap.has('tagged_user_ids_json')) {
+      await db.prepare("ALTER TABLE announcement_replies ADD COLUMN tagged_user_ids_json TEXT NOT NULL DEFAULT '[]'").run();
+    }
+
+    const nleMeta = await getTableMeta(db, 'vehicle_night_log_entries');
+    const doorsCol = nleMeta.colMap.get('doors_locked');
+    const needsNleRebuild =
+      !nleMeta.colMap.has('in_yard') ||
+      !nleMeta.colMap.has('trip_status') ||
+      !nleMeta.colMap.has('trip_id') ||
+      Number(doorsCol?.notnull ?? 0) === 1;
+
+    if (needsNleRebuild) {
+      await db.prepare('DROP TRIGGER IF EXISTS trg_night_log_entries_tenant_match_insert').run();
+      await db.prepare('DROP TRIGGER IF EXISTS trg_night_log_entries_tenant_match_update').run();
+
+      const inYardExpr = nleMeta.colMap.has('in_yard') ? 'in_yard' : '1';
+      const tripStatusExpr = nleMeta.colMap.has('trip_status') ? 'trip_status' : "'IN_YARD'";
+      const tripIdExpr = nleMeta.colMap.has('trip_id') ? 'trip_id' : 'NULL';
+
+      await executeD1SafeRebuild(db, {
+        backupName: 'vehicle_night_log_entries_v8_backup',
+        tableName: 'vehicle_night_log_entries',
+        createSql: `CREATE TABLE vehicle_night_log_entries (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
+          night_log_id INTEGER NOT NULL REFERENCES vehicle_night_logs(id) ON DELETE CASCADE,
+          vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
+          reg_number TEXT NOT NULL,
+          make_model TEXT NOT NULL,
+          in_yard INTEGER NOT NULL DEFAULT 1 CHECK (in_yard IN (0, 1)),
+          trip_status TEXT NOT NULL DEFAULT 'IN_YARD' CHECK (trip_status IN ('IN_YARD', 'OUT_ON_HIRE', 'OUT_ON_ERRAND', 'NOT_ON_YARD')),
+          trip_id INTEGER REFERENCES trips(id),
+          doors_locked INTEGER CHECK (doors_locked IS NULL OR doors_locked IN (0, 1)),
+          car_radio TEXT CHECK (car_radio IS NULL OR car_radio IN ('Available', 'N/A')),
+          spare_wheel TEXT CHECK (spare_wheel IS NULL OR spare_wheel IN ('Available', 'N/A')),
+          wheel_covers_all INTEGER CHECK (wheel_covers_all IS NULL OR wheel_covers_all IN (0, 1)),
+          wheel_covers_count INTEGER CHECK (wheel_covers_count IS NULL OR (wheel_covers_count >= 0 AND wheel_covers_count <= 20)),
+          wheel_caps_all INTEGER CHECK (wheel_caps_all IS NULL OR wheel_caps_all IN (0, 1)),
+          wheel_caps_count INTEGER CHECK (wheel_caps_count IS NULL OR (wheel_caps_count >= 0 AND wheel_caps_count <= 20)),
+          remarks TEXT NOT NULL DEFAULT '',
+          UNIQUE (night_log_id, vehicle_id)
+        )`,
+        insertSql: `INSERT INTO vehicle_night_log_entries (
+          id, tenant_id, night_log_id, vehicle_id, reg_number, make_model,
+          in_yard, trip_status, trip_id,
+          doors_locked, car_radio, spare_wheel,
+          wheel_covers_all, wheel_covers_count,
+          wheel_caps_all, wheel_caps_count, remarks
+        ) SELECT
+          id, tenant_id, night_log_id, vehicle_id, reg_number, make_model,
+          ${inYardExpr}, ${tripStatusExpr}, ${tripIdExpr},
+          doors_locked, car_radio, spare_wheel,
+          wheel_covers_all, wheel_covers_count,
+          wheel_caps_all, wheel_caps_count, remarks
+        FROM vehicle_night_log_entries_v8_backup`,
+        postSqlStatements: [
+          'CREATE INDEX IF NOT EXISTS idx_night_log_entries_tenant ON vehicle_night_log_entries(tenant_id, night_log_id, id)',
+          'CREATE INDEX IF NOT EXISTS idx_night_log_entries_vehicle ON vehicle_night_log_entries(tenant_id, vehicle_id)',
+        ],
+      });
+    }
+  } catch (err) {
+    console.warn('Phase 21 night log & announcements upgrade warning:', err);
+  }
+
   // Ensure all single-column & composite tenant indexes exist across ALL tables
   const allTenantIndexes = [
     'CREATE INDEX IF NOT EXISTS idx_users_tenant ON users(tenant_id)',
@@ -1803,10 +1915,13 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
            THEN RAISE(ABORT, 'Cross-tenant night log reference forbidden on vehicle_night_log_entries')
          WHEN COALESCE((SELECT tenant_id FROM vehicles WHERE id = NEW.vehicle_id), -1) != NEW.tenant_id
            THEN RAISE(ABORT, 'Cross-tenant vehicle reference forbidden on vehicle_night_log_entries')
+         WHEN NEW.trip_id IS NOT NULL
+           AND COALESCE((SELECT tenant_id FROM trips WHERE id = NEW.trip_id), -1) != NEW.tenant_id
+           THEN RAISE(ABORT, 'Cross-tenant trip reference forbidden on vehicle_night_log_entries')
        END;
      END`,
     `CREATE TRIGGER IF NOT EXISTS trg_night_log_entries_tenant_match_update
-     BEFORE UPDATE OF tenant_id, night_log_id, vehicle_id ON vehicle_night_log_entries
+     BEFORE UPDATE OF tenant_id, night_log_id, vehicle_id, trip_id ON vehicle_night_log_entries
      FOR EACH ROW
      BEGIN
        SELECT CASE
@@ -1814,6 +1929,9 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
            THEN RAISE(ABORT, 'Cross-tenant night log reference forbidden on vehicle_night_log_entries')
          WHEN COALESCE((SELECT tenant_id FROM vehicles WHERE id = NEW.vehicle_id), -1) != NEW.tenant_id
            THEN RAISE(ABORT, 'Cross-tenant vehicle reference forbidden on vehicle_night_log_entries')
+         WHEN NEW.trip_id IS NOT NULL
+           AND COALESCE((SELECT tenant_id FROM trips WHERE id = NEW.trip_id), -1) != NEW.tenant_id
+           THEN RAISE(ABORT, 'Cross-tenant trip reference forbidden on vehicle_night_log_entries')
        END;
      END`,
     `CREATE TRIGGER IF NOT EXISTS trg_ob_entries_tenant_match_insert

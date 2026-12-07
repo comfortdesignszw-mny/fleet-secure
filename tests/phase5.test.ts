@@ -84,18 +84,30 @@ test('Notifications inbox, RBAC, read states, overdue hire detection, and recipi
   const drvCookie = await loginAndChangePin(app, env, 'drv_n', '1111', '1177');
   const supCookie = await loginAndChangePin(app, env, 'sup_n', '2222', '2277');
 
-  // 1. Driver is forbidden from Notifications and Recipients
+  // 1. Driver can read own personal Notifications inbox (for tenant announcements/tags),
+  //    but is strictly forbidden from management checks and Recipients management
   const drvInbox = await app.fetch(
     new Request('http://localhost/api/notifications', { headers: { Cookie: drvCookie } }),
     env
   );
-  assert.equal(drvInbox.status, 403);
+  assert.equal(drvInbox.status, 200);
+  const drvInboxData = (await drvInbox.json()) as { items: unknown[] };
+  assert.equal(drvInboxData.items.length, 0);
 
   const drvUnread = await app.fetch(
     new Request('http://localhost/api/notifications/unread-count', { headers: { Cookie: drvCookie } }),
     env
   );
-  assert.equal(drvUnread.status, 403);
+  assert.equal(drvUnread.status, 200);
+
+  const drvCheckOverdue = await app.fetch(
+    new Request('http://localhost/api/notifications/check-overdue', {
+      method: 'POST',
+      headers: { Cookie: drvCookie },
+    }),
+    env
+  );
+  assert.equal(drvCheckOverdue.status, 403);
 
   // Supervisor cannot manage notification recipients (Admin only)
   const supRec = await app.fetch(

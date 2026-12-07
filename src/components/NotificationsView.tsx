@@ -32,15 +32,17 @@ import {
   unlockNotificationAudio,
   type PushPreferences,
 } from '../lib/pushNotifications';
-import { formatHarareTime, type NotificationRecord } from '../shared/types';
+import { formatHarareTime, type NotificationRecord, type Role } from '../shared/types';
 
 interface NotificationsViewProps {
+  userRole?: Role;
   focusedNotificationId?: number | null;
   onClearFocusedNotification?: () => void;
   onOpenTrip: (tripId: number) => void;
   onOpenChecklists?: () => void;
   onOpenMaintenance?: () => void;
   onOpenNightLog?: () => void;
+  onOpenAnnouncements?: () => void;
   onUnreadCountChanged?: (unreadCount: number) => void;
 }
 
@@ -59,12 +61,14 @@ const CHECKLIST_EVENT_PREFIXES = [
 ];
 
 export const NotificationsView: React.FC<NotificationsViewProps> = ({
+  userRole,
   focusedNotificationId = null,
   onClearFocusedNotification,
   onOpenTrip,
   onOpenChecklists,
   onOpenMaintenance,
   onOpenNightLog,
+  onOpenAnnouncements,
   onUnreadCountChanged,
 }) => {
   const [initialCache] = useState(() =>
@@ -292,26 +296,39 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     onOpenNightLog?.();
   };
 
+  const handleOpenRelatedAnnouncements = async (item: NotificationRecord) => {
+    if (!item.read_at) {
+      await handleMarkRead(item);
+    }
+    onOpenAnnouncements?.();
+  };
+
+  const canCheckOverdue = userRole !== 'DRIVER';
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="font-display text-2xl font-bold text-blue-950">Notifications Inbox</h1>
           <p className="mt-1 text-base text-slate-600">
-            Alerts for trips, missing hire &amp; subhire checklists, mileage gaps, fuel mismatches, overdue hires, next service due, and maintenance approvals.
+            {userRole === 'DRIVER'
+              ? 'Organization announcements, @mentions directed to you, and urgent operational notices.'
+              : 'Alerts for announcements, @mentions, trips, missing hire & subhire checklists, mileage gaps, overdue hires, next service due, and maintenance approvals.'}
           </p>
         </div>
 
         <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={handleCheckOverdue}
-            disabled={checkingOverdue}
-            className="cyan-glow-outline inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-blue-200 bg-white px-4 text-sm font-semibold text-blue-900 disabled:opacity-60 whitespace-nowrap"
-          >
-            <RefreshCw className={`h-4 w-4 text-cyan-600 ${checkingOverdue ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{checkingOverdue ? 'Checking...' : 'Check Due Hires & Service'}</span>
-          </button>
+          {canCheckOverdue && (
+            <button
+              type="button"
+              onClick={handleCheckOverdue}
+              disabled={checkingOverdue}
+              className="cyan-glow-outline inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-blue-200 bg-white px-4 text-sm font-semibold text-blue-900 disabled:opacity-60 whitespace-nowrap"
+            >
+              <RefreshCw className={`h-4 w-4 text-cyan-600 ${checkingOverdue ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>{checkingOverdue ? 'Checking...' : 'Check Due Hires & Service'}</span>
+            </button>
+          )}
 
           {unreadCount > 0 && (
             <button
@@ -582,6 +599,18 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                         <ArrowRight className="h-4 w-4" aria-hidden="true" />
                       </button>
                     )}
+
+                    {(item.event_type === 'ANNOUNCEMENT_PUBLISHED' || item.event_type === 'ANNOUNCEMENT_TAG') &&
+                      onOpenAnnouncements && (
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenRelatedAnnouncements(item)}
+                          className="cyan-glow-btn inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-4 text-sm font-semibold whitespace-nowrap"
+                        >
+                          <span>Open Announcements</span>
+                          <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      )}
 
                     {isUnread && (
                       <button

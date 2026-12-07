@@ -897,7 +897,21 @@ test('Next Service Due notifications alert Fleet Manager and Admin when mileage 
     new Request('http://localhost/api/notifications', { headers: { Cookie: drvCookie } }),
     env
   );
-  assert.equal(drvNotifsRes.status, 403);
+  assert.equal(drvNotifsRes.status, 200);
+  const drvNotifs = (await drvNotifsRes.json()) as { items: Array<{ event_type: string }> };
+  assert.equal(
+    drvNotifs.items.filter((n) => n.event_type === 'VEHICLE_SERVICE_DUE').length,
+    0
+  );
+
+  const drvCheckRes = await app.fetch(
+    new Request('http://localhost/api/notifications/check-overdue', {
+      method: 'POST',
+      headers: { Cookie: drvCookie },
+    }),
+    env
+  );
+  assert.equal(drvCheckRes.status, 403);
 
   // Polling / checking overdue again does NOT duplicate the notification for 10,000 km target
   await app.fetch(

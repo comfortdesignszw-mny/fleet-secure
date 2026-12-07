@@ -271,4 +271,115 @@ export function registerOccurrenceBookRoutes(
       return c.json({ entry: mapObRow(updated!) });
     }
   );
+
+  // Batch / "Mark All Read & Checked" OB entries (ADMIN ONLY)
+  app.post(
+    '/occurrence-book/confirm-read-batch',
+    requireAuth,
+    requirePinChanged(),
+    requireRole(['ADMIN']),
+    async (c) => {
+      const actor = c.get('user')!;
+      const tenantId = actor.tenant_id ?? 1;
+
+      let body: { entry_ids?: unknown } = {};
+      try {
+        const text = await c.req.text();
+        if (text.trim()) {
+          body = JSON.parse(text);
+        }
+      } catch {
+        return c.json({ error: 'Invalid request body.' }, 400);
+      }
+
+      const hasExplicitIds = body.entry_ids !== undefined && body.entry_ids !== null;
+      let targetIds: number[] = [];
+
+      if (hasExplicitIds) {
+        if (!Array.isArray(body.entry_ids) || body.entry_ids.length === 0) {
+          return c.json({ error: 'Select at least one Occurrence Book entry to confirm.' }, 400);
+        }
+        if (body.entry_ids.length > 200) {
+          return c.json({ error: 'You can batch-confirm up to 200 entries at once.' }, 400);
+        }
+        targetIds = Array.from(new Set(body.entry_ids.map(Number)));
+        if (targetIds.some((id) => !Number.isInteger(id) || id <= 0)) {
+          return c.json({ error: 'All entry IDs must be valid positive integers.' }, 400);
+        }
+
+        const placeholders = targetIds.map(() => '?').join(', ');
+        const { results: existingInTenant } = await c.env.DB.prepare(
+          `SELECT id FROM occurrence_book_entries WHERE tenant_id = ? AND id IN (${placeholders})`
+        )
+          .bind(tenantId, ...targetIds)
+          .all<{ id: number }>();
+
+        if (existingInTenant.length === 0) {
+          return c.json({ error: 'No matching Occurrence Book entries found.' }, 404);
+        }
+      }
+
+      const pendingSelectSql = hasExplicitIds
+        ? `SELECT id, entry_number FROM occurrence_book_entries
+           WHERE tenant_id = ? AND read_confirmed = 0 AND id IN (${targetIds.map(() => '?').join(', ')})`
+        : `SELECT id, entry_number FROM occurrence_book_entries
+           WHERE tenant_id = ? AND read_confirmed = 0`;
+
+      const { results: pendingRows } = await c.env.DB.prepare(pendingSelectSql)
+        .bind(tenantId, ...(hasExplicitIds ? targetIds : []))
+        .all<{ id: number; entry_number: number }>();
+
+      if (pendingRows.length === 0) {
+        return c.json({ updatedCount: 0, entries: [] });
+      }
+
+      const pendingIds = pendingRows.map((r) => Number(r.id));
+      const pendingPlaceholders = pendingIds.map(() => '?').join(', ');
+      const confirmedAt = new Date().toISOString();
+
+      await c.env.DB.prepare(
+        `UPDATE occurrence_book_entries
+         SET read_confirmed = 1,
+             read_confirmed_by_user_id = ?,
+             read_confirmed_by_name = ?,
+             read_confirmed_at = ?
+         WHERE tenant_id = ? AND read_confirmed = 0 AND id IN (${pendingPlaceholders})`
+      )
+        .bind(actor.id, actor.full_name, confirmedAt, tenantId, ...pendingIds)
+        .run();
+
+      await recordAudit(c.env.DB, {
+        tenantId,
+        userId: actor.id,
+        username: actor.username,
+        userRole: actor.role,
+        action: 'OB_ENTRIES_BATCH_READ_CONFIRMED',
+        entity: 'occurrence_book_entries',
+        entityId: pendingIds.join(','),
+        newValue: {
+          updated_count: pendingIds.length,
+          entry_numbers: pendingRows.map((r) => Number(r.entry_number)),
+          mode: hasExplicitIds ? 'selected' : 'all',
+          read_confirmed_by_name: actor.full_name,
+          read_confirmed_at: confirmedAt,
+        },
+        ip: getClientIp(c),
+        userAgent: getUserAgent(c),
+      });
+
+      const { results: updatedRows } = await c.env.DB.prepare(
+        `SELECT * FROM occurrence_book_entries
+         WHERE tenant_id = ? AND id IN (${pendingPlaceholders})
+         ORDER BY entry_number DESC`
+      )
+        .bind(tenantId, ...pendingIds)
+        .all<Record<string, unknown>>();
+
+      return c.json({
+        updatedCount: updatedRows.length,
+        entries: updatedRows.map(mapObRow),
+      });
+    }
+  );
 }
+

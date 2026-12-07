@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
   Check,
+  CheckSquare,
   Clock,
   Moon,
   Printer,
@@ -16,6 +17,8 @@ import {
   type AvailableNaChoice,
   type CreateVehicleNightLogEntryInput,
   type NightLogReminderStatus,
+  type NightLogTripStatus,
+  type TripType,
   type UserPublic,
   type VehicleNightLogRecord,
   type VehicleNightLogTemplateRow,
@@ -36,14 +39,31 @@ interface EditableNightRow {
   make_model: string;
   vehicle_type: string;
   derived_status: string;
-  doors_locked: boolean;
-  car_radio: AvailableNaChoice;
-  spare_wheel: AvailableNaChoice;
-  wheel_covers_all: boolean;
+  open_trip_id: number | null;
+  open_trip_type: TripType | null;
+  open_trip_label: string | null;
+  in_yard: boolean;
+  trip_status: NightLogTripStatus;
+  doors_locked: boolean | null;
+  car_radio: AvailableNaChoice | null;
+  spare_wheel: AvailableNaChoice | null;
+  wheel_covers_all: boolean | null;
   wheel_covers_count: string;
-  wheel_caps_all: boolean;
+  wheel_caps_all: boolean | null;
   wheel_caps_count: string;
   remarks: string;
+}
+
+function getTripStatusBadgeText(
+  regNumber: string,
+  tripStatus: NightLogTripStatus,
+  fallbackLabel?: string | null
+): string | null {
+  if (fallbackLabel) return fallbackLabel;
+  if (tripStatus === 'OUT_ON_HIRE') return `${regNumber} out on Hire`;
+  if (tripStatus === 'OUT_ON_ERRAND') return `${regNumber} out on Errands`;
+  if (tripStatus === 'NOT_ON_YARD') return `${regNumber} removed from yard check`;
+  return null;
 }
 
 export const NightLogView: React.FC<NightLogViewProps> = ({
@@ -69,23 +89,38 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const buildRowsFromVehicles = useCallback(
-    (vehicles: VehicleNightLogTemplateRow[]): EditableNightRow[] =>
-      vehicles.map((v) => ({
+  const buildRowFromVehicle = useCallback(
+    (v: VehicleNightLogTemplateRow): EditableNightRow => {
+      const tripStatus: NightLogTripStatus =
+        v.open_trip_type === 'HIRE'
+          ? 'OUT_ON_HIRE'
+          : v.open_trip_type === 'ERRAND'
+            ? 'OUT_ON_ERRAND'
+            : 'NOT_ON_YARD';
+
+      // Start ALL rows unmarked (no Yes/No assumed) until explicitly marked On Yard and inspected.
+      // Open-trip vehicles stay unmarked and faint with "{REG} out on Hire / Errands".
+      return {
         vehicle_id: v.vehicle_id,
         reg_number: v.reg_number,
         make_model: v.make_model,
         vehicle_type: v.vehicle_type,
         derived_status: v.derived_status,
-        doors_locked: true,
-        car_radio: 'Available',
-        spare_wheel: 'Available',
-        wheel_covers_all: true,
-        wheel_covers_count: '4',
-        wheel_caps_all: true,
-        wheel_caps_count: '4',
+        open_trip_id: v.open_trip_id,
+        open_trip_type: v.open_trip_type,
+        open_trip_label: v.open_trip_label,
+        in_yard: false,
+        trip_status: tripStatus,
+        doors_locked: null,
+        car_radio: null,
+        spare_wheel: null,
+        wheel_covers_all: null,
+        wheel_covers_count: '',
+        wheel_caps_all: null,
+        wheel_caps_count: '',
         remarks: '',
-      })),
+      };
+    },
     []
   );
 
@@ -97,19 +132,45 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
       setServerTimestampIso(res.serverTimestampIso);
       setReminderStatus(res.reminderStatus);
       setRows((prev) => {
-        if (prev.length === 0) return buildRowsFromVehicles(res.vehicles);
+        if (prev.length === 0) return res.vehicles.map(buildRowFromVehicle);
         const prevMap = new Map(prev.map((r) => [r.vehicle_id, r]));
         return res.vehicles.map((v) => {
           const existing = prevMap.get(v.vehicle_id);
-          return existing
-            ? {
-                ...existing,
-                reg_number: v.reg_number,
-                make_model: v.make_model,
-                vehicle_type: v.vehicle_type,
-                derived_status: v.derived_status,
-              }
-            : buildRowsFromVehicles([v])[0];
+          if (!existing) return buildRowFromVehicle(v);
+
+          // If vehicle is now detected out on an open trip, force it faint & unmarked
+          if (v.open_trip_type === 'HIRE' || v.open_trip_type === 'ERRAND') {
+            return {
+              ...existing,
+              reg_number: v.reg_number,
+              make_model: v.make_model,
+              vehicle_type: v.vehicle_type,
+              derived_status: v.derived_status,
+              open_trip_id: v.open_trip_id,
+              open_trip_type: v.open_trip_type,
+              open_trip_label: v.open_trip_label,
+              in_yard: false,
+              trip_status: v.open_trip_type === 'HIRE' ? 'OUT_ON_HIRE' : 'OUT_ON_ERRAND',
+              doors_locked: null,
+              car_radio: null,
+              spare_wheel: null,
+              wheel_covers_all: null,
+              wheel_covers_count: '',
+              wheel_caps_all: null,
+              wheel_caps_count: '',
+            };
+          }
+
+          return {
+            ...existing,
+            reg_number: v.reg_number,
+            make_model: v.make_model,
+            vehicle_type: v.vehicle_type,
+            derived_status: v.derived_status,
+            open_trip_id: null,
+            open_trip_type: null,
+            open_trip_label: null,
+          };
         });
       });
     } catch (err) {
@@ -117,7 +178,7 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
     } finally {
       setLoadingTemplate(false);
     }
-  }, [buildRowsFromVehicles]);
+  }, [buildRowFromVehicle]);
 
   const loadHistory = useCallback(async () => {
     setLoadingHistory(true);
@@ -147,6 +208,79 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
     setRows((prev) => prev.map((r) => (r.vehicle_id === vehicleId ? { ...r, ...patch } : r)));
   };
 
+  const markVehicleOnYard = (row: EditableNightRow) => {
+    if (row.open_trip_type) return;
+    updateRow(row.vehicle_id, {
+      in_yard: true,
+      trip_status: 'IN_YARD',
+    });
+  };
+
+  const removeVehicleFromYard = (row: EditableNightRow) => {
+    updateRow(row.vehicle_id, {
+      in_yard: false,
+      trip_status:
+        row.open_trip_type === 'HIRE'
+          ? 'OUT_ON_HIRE'
+          : row.open_trip_type === 'ERRAND'
+            ? 'OUT_ON_ERRAND'
+            : 'NOT_ON_YARD',
+      doors_locked: null,
+      car_radio: null,
+      spare_wheel: null,
+      wheel_covers_all: null,
+      wheel_covers_count: '',
+      wheel_caps_all: null,
+      wheel_caps_count: '',
+    });
+  };
+
+  const handleMarkAllAvailableOnYard = () => {
+    setRows((prev) =>
+      prev.map((row) =>
+        row.open_trip_type
+          ? row
+          : {
+              ...row,
+              in_yard: true,
+              trip_status: 'IN_YARD',
+            }
+      )
+    );
+  };
+
+  const handleClearYardSelection = () => {
+    setRows((prev) =>
+      prev.map((row) => ({
+        ...row,
+        in_yard: false,
+        trip_status:
+          row.open_trip_type === 'HIRE'
+            ? 'OUT_ON_HIRE'
+            : row.open_trip_type === 'ERRAND'
+              ? 'OUT_ON_ERRAND'
+              : 'NOT_ON_YARD',
+        doors_locked: null,
+        car_radio: null,
+        spare_wheel: null,
+        wheel_covers_all: null,
+        wheel_covers_count: '',
+        wheel_caps_all: null,
+        wheel_caps_count: '',
+      }))
+    );
+  };
+
+  const liveStats = useMemo(() => {
+    const totalFleet = rows.length;
+    const inYard = rows.filter((r) => r.in_yard).length;
+    const outOnTrip = rows.filter(
+      (r) => !r.in_yard && (r.trip_status === 'OUT_ON_HIRE' || r.trip_status === 'OUT_ON_ERRAND')
+    ).length;
+    const unlocked = rows.filter((r) => r.in_yard && r.doors_locked === false).length;
+    return { totalFleet, inYard, outOnTrip, unlocked };
+  }, [rows]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (rows.length === 0) {
@@ -159,10 +293,42 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
 
     const payloadEntries: CreateVehicleNightLogEntryInput[] = [];
     for (const row of rows) {
+      if (!row.in_yard) {
+        payloadEntries.push({
+          vehicle_id: row.vehicle_id,
+          in_yard: false,
+          trip_status: row.trip_status,
+          trip_id: row.open_trip_id,
+          doors_locked: null,
+          car_radio: null,
+          spare_wheel: null,
+          wheel_covers_all: null,
+          wheel_covers_count: null,
+          wheel_caps_all: null,
+          wheel_caps_count: null,
+          remarks: row.remarks.trim(),
+        });
+        continue;
+      }
+
+      if (row.doors_locked === null) {
+        setError(`Select Yes or No for Doors Locked on ${row.reg_number} (or Remove from Yard).`);
+        return;
+      }
+      if (row.car_radio !== 'Available' && row.car_radio !== 'N/A') {
+        setError(`Select Available or N/A for Car Radio on ${row.reg_number} (or Remove from Yard).`);
+        return;
+      }
+      if (row.spare_wheel !== 'Available' && row.spare_wheel !== 'N/A') {
+        setError(`Select Available or N/A for Spare Wheel on ${row.reg_number} (or Remove from Yard).`);
+        return;
+      }
+
+      const coversAll = Boolean(row.wheel_covers_all);
       const coversNum =
         row.wheel_covers_count.trim() === '' ? null : Number(row.wheel_covers_count);
-      if (!row.wheel_covers_all && (coversNum === null || !Number.isInteger(coversNum) || coversNum < 0 || coversNum > 20)) {
-        setError(`Enter a valid Wheel Covers number (0–20) for ${row.reg_number}.`);
+      if (!coversAll && (coversNum === null || !Number.isInteger(coversNum) || coversNum < 0 || coversNum > 20)) {
+        setError(`Enter a valid Wheel Covers number (0–20) or check All Available for ${row.reg_number}.`);
         return;
       }
       if (coversNum !== null && (!Number.isInteger(coversNum) || coversNum < 0 || coversNum > 20)) {
@@ -170,10 +336,11 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
         return;
       }
 
+      const capsAll = Boolean(row.wheel_caps_all);
       const capsNum =
         row.wheel_caps_count.trim() === '' ? null : Number(row.wheel_caps_count);
-      if (!row.wheel_caps_all && (capsNum === null || !Number.isInteger(capsNum) || capsNum < 0 || capsNum > 20)) {
-        setError(`Enter a valid Wheel Caps number (0–20) for ${row.reg_number}.`);
+      if (!capsAll && (capsNum === null || !Number.isInteger(capsNum) || capsNum < 0 || capsNum > 20)) {
+        setError(`Enter a valid Wheel Caps number (0–20) or check All Available for ${row.reg_number}.`);
         return;
       }
       if (capsNum !== null && (!Number.isInteger(capsNum) || capsNum < 0 || capsNum > 20)) {
@@ -183,12 +350,15 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
 
       payloadEntries.push({
         vehicle_id: row.vehicle_id,
+        in_yard: true,
+        trip_status: 'IN_YARD',
+        trip_id: null,
         doors_locked: row.doors_locked,
         car_radio: row.car_radio,
         spare_wheel: row.spare_wheel,
-        wheel_covers_all: row.wheel_covers_all,
+        wheel_covers_all: coversAll,
         wheel_covers_count: coversNum,
-        wheel_caps_all: row.wheel_caps_all,
+        wheel_caps_all: capsAll,
         wheel_caps_count: capsNum,
         remarks: row.remarks.trim(),
       });
@@ -201,9 +371,19 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
         entries: payloadEntries,
       });
       setNotice(
-        `Daily Vehicle Night Log saved for ${res.log.log_date} (${res.log.vehicle_count} vehicles checked at ${formatHarareTime(res.log.logged_at)}).`
+        `Daily Vehicle Night Log saved for ${res.log.log_date} (${res.log.vehicles_in_yard} in yard of ${res.log.total_fleet} total fleet; ${res.log.vehicles_unlocked} unlocked) by ${res.log.submitted_by_name}.`
       );
       setNotes('');
+      setRows((prev) => prev.map((r) => buildRowFromVehicle({
+        vehicle_id: r.vehicle_id,
+        reg_number: r.reg_number,
+        make_model: r.make_model,
+        vehicle_type: r.vehicle_type,
+        derived_status: r.derived_status as VehicleNightLogTemplateRow['derived_status'],
+        open_trip_id: r.open_trip_id,
+        open_trip_type: r.open_trip_type,
+        open_trip_label: r.open_trip_label,
+      })));
       await Promise.all([loadTemplate(), loadHistory()]);
       setExpandedLogId(res.log.id);
       setTab('history');
@@ -224,7 +404,7 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
             <span>Daily Vehicle Night Log</span>
           </h1>
           <p className="mt-1 text-sm sm:text-base text-slate-600">
-            Evening yard security inspection across all fleet vehicles ({reminderStatus?.windowLabel || '18:00 – 20:00'} vehicle night log entries).
+            Mark vehicles physically on the yard today, keep vehicles out on Hire/Errands or removed cars completely unmarked, and record evening inspection stats ({reminderStatus?.windowLabel || '18:00 – 20:00'}).
           </p>
         </div>
 
@@ -275,7 +455,7 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
                 Security Supervisor Reminder: Evening Vehicle Night Log Window ({reminderStatus.windowLabel})
               </div>
               <p className="mt-0.5 text-sm text-amber-900">
-                Today&apos;s vehicle night log entries for <span className="font-mono font-semibold">{reminderStatus.todayHarare}</span> have not been submitted yet. Please inspect and record every vehicle below.
+                Today&apos;s vehicle night log entries for <span className="font-mono font-semibold">{reminderStatus.todayHarare}</span> have not been submitted yet. Please mark vehicles on yard and inspect them below.
               </p>
             </div>
           </div>
@@ -306,6 +486,50 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
       {/* ENTRY TAB */}
       {tab === 'entry' && (
         <form onSubmit={handleSubmit} className="space-y-5">
+          {/* Live Key Stats Strip */}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+            <div className="rounded-2xl border border-blue-200/80 bg-white px-4 py-3">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Total Fleet
+              </div>
+              <div className="mt-1 font-mono text-2xl font-bold text-blue-950 tabular-nums">
+                {liveStats.totalFleet}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-cyan-200 bg-white px-4 py-3">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-800">
+                Vehicles in Yard
+              </div>
+              <div className="mt-1 font-mono text-2xl font-bold text-cyan-700 tabular-nums">
+                {liveStats.inYard}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-blue-200/80 bg-white px-4 py-3">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Out on Trip
+              </div>
+              <div className="mt-1 font-mono text-2xl font-bold text-slate-700 tabular-nums">
+                {liveStats.outOnTrip}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-red-200 bg-white px-4 py-3">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-red-700">
+                Vehicles Unlocked
+              </div>
+              <div className="mt-1 font-mono text-2xl font-bold text-red-700 tabular-nums">
+                {liveStats.unlocked}
+              </div>
+            </div>
+            <div className="col-span-2 lg:col-span-1 rounded-2xl border border-blue-200/80 bg-white px-4 py-3">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Recorded By
+              </div>
+              <div className="mt-1.5 text-sm font-bold text-blue-950 truncate">
+                {currentUser.full_name}
+              </div>
+            </div>
+          </div>
+
           <div className="overflow-hidden rounded-2xl border border-blue-200/80 bg-white shadow-xs">
             <CompanyLetterhead
               companyName={companyName}
@@ -318,29 +542,47 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
               metadata={[
                 { label: 'Server Date', value: serverDateHarare || 'Auto' },
                 { label: 'Server Time', value: serverTimestampIso ? formatHarareTime(serverTimestampIso) : 'Auto-stamped on submit' },
-                { label: 'Officer', value: currentUser.full_name },
-                { label: 'Fleet Count', value: String(rows.length) },
+                { label: 'Recorded By', value: currentUser.full_name },
+                { label: 'In Yard / Total', value: `${liveStats.inYard} / ${liveStats.totalFleet}` },
               ]}
               rightSlot={
-                <button
-                  type="button"
-                  onClick={() => void loadTemplate()}
-                  disabled={loadingTemplate}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 text-xs font-semibold text-blue-900 hover:bg-blue-50 print:hidden"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${loadingTemplate ? 'animate-spin' : ''}`} aria-hidden="true" />
-                  <span>Refresh Vehicles</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 print:hidden">
+                  <button
+                    type="button"
+                    onClick={handleMarkAllAvailableOnYard}
+                    disabled={rows.length === 0}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-cyan-300 bg-cyan-50 px-3 text-xs font-semibold text-blue-950 hover:bg-cyan-100"
+                  >
+                    <CheckSquare className="h-3.5 w-3.5 text-cyan-700" aria-hidden="true" />
+                    <span>Mark Available On Yard</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearYardSelection}
+                    disabled={rows.length === 0}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Unmark All</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void loadTemplate()}
+                    disabled={loadingTemplate}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 text-xs font-semibold text-blue-900 hover:bg-blue-50"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${loadingTemplate ? 'animate-spin' : ''}`} aria-hidden="true" />
+                    <span>Refresh</span>
+                  </button>
+                </div>
               }
             />
 
             <div className="border-b border-blue-100 bg-blue-50/40 px-4 py-2.5 text-xs text-slate-600 flex flex-wrap items-center gap-x-4 gap-y-1">
               <span className="inline-flex items-center gap-1.5 font-medium text-blue-900">
                 <Clock className="h-3.5 w-3.5 text-cyan-700" aria-hidden="true" />
-                Date and time are automatically recorded by the server upon submission.
+                Only vehicles marked On Yard require Yes/No &amp; equipment checks. Vehicles out on trips or removed remain faint and unmarked.
               </span>
-              <span>·</span>
-              <span>All active vehicles in your directory are listed below.</span>
             </div>
 
             {loadingTemplate && rows.length === 0 ? (
@@ -353,206 +595,280 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-[1040px]">
+                <table className="w-full text-left border-collapse min-w-[1140px]">
                   <thead>
                     <tr className="border-b border-blue-100 bg-slate-50/90 text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                      <th className="px-4 py-3">Vehicle</th>
+                      <th className="px-4 py-3">Vehicle &amp; Yard Status</th>
+                      <th className="px-3 py-3">Yard Presence</th>
                       <th className="px-3 py-3">Doors Locked</th>
                       <th className="px-3 py-3">Car Radio</th>
                       <th className="px-3 py-3">Spare Wheel</th>
                       <th className="px-3 py-3">Wheel Covers</th>
                       <th className="px-3 py-3">Wheel Caps</th>
-                      <th className="px-4 py-3 min-w-[210px]">Remarks</th>
+                      <th className="px-4 py-3 min-w-[200px]">Remarks</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-blue-100 text-sm">
-                    {rows.map((row) => (
-                      <tr key={row.vehicle_id} className="align-top hover:bg-blue-50/20">
-                        {/* Vehicle Identity */}
-                        <td className="px-4 py-3.5">
-                          <div className="font-mono font-bold text-blue-950">{row.reg_number}</div>
-                          <div className="text-xs text-slate-600">{row.make_model}</div>
-                          <div className="mt-0.5 text-[11px] font-medium text-slate-500">
-                            {row.vehicle_type} · {row.derived_status}
-                          </div>
-                        </td>
+                    {rows.map((row) => {
+                      const isOutOnTrip =
+                        row.open_trip_type === 'HIRE' || row.open_trip_type === 'ERRAND';
+                      const tripMessage = getTripStatusBadgeText(
+                        row.reg_number,
+                        row.trip_status,
+                        row.open_trip_label
+                      );
+                      const rowMuted = !row.in_yard;
 
-                        {/* Doors Locked: Yes / No */}
-                        <td className="px-3 py-3.5">
-                          <div className="inline-flex rounded-lg border border-blue-200 overflow-hidden bg-white">
-                            <button
-                              type="button"
-                              onClick={() => updateRow(row.vehicle_id, { doors_locked: true })}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                                row.doors_locked
-                                  ? 'bg-emerald-600 text-white'
-                                  : 'bg-white text-slate-600 hover:bg-slate-50'
-                              }`}
-                            >
-                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Yes</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => updateRow(row.vehicle_id, { doors_locked: false })}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border-l border-blue-200 transition-colors ${
-                                !row.doors_locked
-                                  ? 'bg-red-600 text-white'
-                                  : 'bg-white text-slate-600 hover:bg-slate-50'
-                              }`}
-                            >
-                              <X className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>No</span>
-                            </button>
-                          </div>
-                        </td>
-
-                        {/* Car Radio: Available / N/A */}
-                        <td className="px-3 py-3.5">
-                          <div className="inline-flex rounded-lg border border-blue-200 overflow-hidden bg-white">
-                            <button
-                              type="button"
-                              onClick={() => updateRow(row.vehicle_id, { car_radio: 'Available' })}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                                row.car_radio === 'Available'
-                                  ? 'bg-blue-700 text-white'
-                                  : 'bg-white text-slate-600 hover:bg-slate-50'
-                              }`}
-                            >
-                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Available</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => updateRow(row.vehicle_id, { car_radio: 'N/A' })}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border-l border-blue-200 transition-colors ${
-                                row.car_radio === 'N/A'
-                                  ? 'bg-amber-600 text-white'
-                                  : 'bg-white text-slate-600 hover:bg-slate-50'
-                              }`}
-                            >
-                              <span>N/A</span>
-                            </button>
-                          </div>
-                        </td>
-
-                        {/* Spare Wheel: Available / N/A */}
-                        <td className="px-3 py-3.5">
-                          <div className="inline-flex rounded-lg border border-blue-200 overflow-hidden bg-white">
-                            <button
-                              type="button"
-                              onClick={() => updateRow(row.vehicle_id, { spare_wheel: 'Available' })}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                                row.spare_wheel === 'Available'
-                                  ? 'bg-blue-700 text-white'
-                                  : 'bg-white text-slate-600 hover:bg-slate-50'
-                              }`}
-                            >
-                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Available</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => updateRow(row.vehicle_id, { spare_wheel: 'N/A' })}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border-l border-blue-200 transition-colors ${
-                                row.spare_wheel === 'N/A'
-                                  ? 'bg-amber-600 text-white'
-                                  : 'bg-white text-slate-600 hover:bg-slate-50'
-                              }`}
-                            >
-                              <span>N/A</span>
-                            </button>
-                          </div>
-                        </td>
-
-                        {/* Wheel Covers: All Available + Custom Number */}
-                        <td className="px-3 py-3.5">
-                          <div className="space-y-1.5">
-                            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-blue-950 whitespace-nowrap">
-                              <input
-                                type="checkbox"
-                                checked={row.wheel_covers_all}
-                                onChange={(e) =>
-                                  updateRow(row.vehicle_id, {
-                                    wheel_covers_all: e.target.checked,
-                                    wheel_covers_count: e.target.checked ? '4' : row.wheel_covers_count || '0',
-                                  })
-                                }
-                                className="h-4 w-4 rounded border-blue-300 accent-cyan-600"
-                              />
-                              <span>All Available</span>
-                            </label>
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-[11px] text-slate-500">Qty:</span>
-                              <input
-                                type="number"
-                                min={0}
-                                max={20}
-                                step={1}
-                                value={row.wheel_covers_count}
-                                onChange={(e) =>
-                                  updateRow(row.vehicle_id, {
-                                    wheel_covers_count: e.target.value,
-                                  })
-                                }
-                                aria-label={`Wheel covers count for ${row.reg_number}`}
-                                className="w-16 rounded-lg border border-blue-200 bg-white px-2 py-1 font-mono text-xs tabular-nums text-blue-950 focus:border-cyan-500 focus:outline-none"
-                              />
+                      return (
+                        <tr
+                          key={row.vehicle_id}
+                          className={`align-top transition-colors ${
+                            rowMuted
+                              ? 'bg-slate-50/85 opacity-60'
+                              : 'bg-white hover:bg-blue-50/20'
+                          }`}
+                        >
+                          {/* Vehicle Identity & Trip Notice */}
+                          <td className="px-4 py-3.5">
+                            <div className="font-mono font-bold text-blue-950">
+                              {row.reg_number}
                             </div>
-                          </div>
-                        </td>
+                            <div className="text-xs text-slate-600">{row.make_model}</div>
+                            {isOutOnTrip && tripMessage ? (
+                              <div className="mt-1 text-xs font-semibold text-amber-800">
+                                {tripMessage}
+                              </div>
+                            ) : !row.in_yard ? (
+                              <div className="mt-1 text-xs font-medium text-slate-500">
+                                Not marked on yard
+                              </div>
+                            ) : (
+                              <div className="mt-0.5 text-[11px] font-medium text-emerald-700">
+                                On yard for evening inspection
+                              </div>
+                            )}
+                          </td>
 
-                        {/* Wheel Caps: All Available + Custom Number */}
-                        <td className="px-3 py-3.5">
-                          <div className="space-y-1.5">
-                            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-blue-950 whitespace-nowrap">
-                              <input
-                                type="checkbox"
-                                checked={row.wheel_caps_all}
-                                onChange={(e) =>
-                                  updateRow(row.vehicle_id, {
-                                    wheel_caps_all: e.target.checked,
-                                    wheel_caps_count: e.target.checked ? '4' : row.wheel_caps_count || '0',
-                                  })
-                                }
-                                className="h-4 w-4 rounded border-blue-300 accent-cyan-600"
-                              />
-                              <span>All Available</span>
-                            </label>
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-[11px] text-slate-500">Qty:</span>
-                              <input
-                                type="number"
-                                min={0}
-                                max={20}
-                                step={1}
-                                value={row.wheel_caps_count}
-                                onChange={(e) =>
-                                  updateRow(row.vehicle_id, {
-                                    wheel_caps_count: e.target.value,
-                                  })
-                                }
-                                aria-label={`Wheel caps count for ${row.reg_number}`}
-                                className="w-16 rounded-lg border border-blue-200 bg-white px-2 py-1 font-mono text-xs tabular-nums text-blue-950 focus:border-cyan-500 focus:outline-none"
-                              />
-                            </div>
-                          </div>
-                        </td>
+                          {/* Yard Inclusion / Remove Toggle */}
+                          <td className="px-3 py-3.5">
+                            {isOutOnTrip ? (
+                              <span className="inline-block text-xs font-semibold text-slate-500">
+                                Locked (Out on {row.open_trip_type === 'HIRE' ? 'Hire' : 'Errands'})
+                              </span>
+                            ) : row.in_yard ? (
+                              <button
+                                type="button"
+                                onClick={() => removeVehicleFromYard(row)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 whitespace-nowrap"
+                              >
+                                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Remove from Yard</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => markVehicleOnYard(row)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-cyan-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-blue-950 hover:bg-cyan-50 whitespace-nowrap"
+                              >
+                                <Check className="h-3.5 w-3.5 text-cyan-700" aria-hidden="true" />
+                                <span>Mark On Yard</span>
+                              </button>
+                            )}
+                          </td>
 
-                        {/* Remarks */}
-                        <td className="px-4 py-3.5">
-                          <textarea
-                            rows={2}
-                            maxLength={500}
-                            value={row.remarks}
-                            onChange={(e) => updateRow(row.vehicle_id, { remarks: e.target.value })}
-                            placeholder="Comments or remarks..."
-                            aria-label={`Remarks for ${row.reg_number}`}
-                            className="w-full min-w-[180px] rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-cyan-500 focus:outline-none"
-                          />
-                        </td>
-                      </tr>
-                    ))}
+                          {!row.in_yard ? (
+                            <td colSpan={5} className="px-4 py-4 text-xs font-medium text-slate-500 italic">
+                              {isOutOnTrip
+                                ? `${tripMessage} — no inspection marks applied (neither Yes nor No).`
+                                : 'Removed from today’s yard inspection — no Yes/No or equipment checkmarks recorded.'}
+                            </td>
+                          ) : (
+                            <>
+                              {/* Doors Locked: Yes / No */}
+                              <td className="px-3 py-3.5">
+                                <div className="inline-flex rounded-lg border border-blue-200 overflow-hidden bg-white">
+                                  <button
+                                    type="button"
+                                    onClick={() => updateRow(row.vehicle_id, { doors_locked: true })}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                                      row.doors_locked === true
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-white text-slate-600 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>Yes</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateRow(row.vehicle_id, { doors_locked: false })}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border-l border-blue-200 transition-colors ${
+                                      row.doors_locked === false
+                                        ? 'bg-red-600 text-white'
+                                        : 'bg-white text-slate-600 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>No</span>
+                                  </button>
+                                </div>
+                              </td>
+
+                              {/* Car Radio: Available / N/A */}
+                              <td className="px-3 py-3.5">
+                                <div className="inline-flex rounded-lg border border-blue-200 overflow-hidden bg-white">
+                                  <button
+                                    type="button"
+                                    onClick={() => updateRow(row.vehicle_id, { car_radio: 'Available' })}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                                      row.car_radio === 'Available'
+                                        ? 'bg-blue-700 text-white'
+                                        : 'bg-white text-slate-600 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>Available</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateRow(row.vehicle_id, { car_radio: 'N/A' })}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border-l border-blue-200 transition-colors ${
+                                      row.car_radio === 'N/A'
+                                        ? 'bg-amber-600 text-white'
+                                        : 'bg-white text-slate-600 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <span>N/A</span>
+                                  </button>
+                                </div>
+                              </td>
+
+                              {/* Spare Wheel: Available / N/A */}
+                              <td className="px-3 py-3.5">
+                                <div className="inline-flex rounded-lg border border-blue-200 overflow-hidden bg-white">
+                                  <button
+                                    type="button"
+                                    onClick={() => updateRow(row.vehicle_id, { spare_wheel: 'Available' })}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                                      row.spare_wheel === 'Available'
+                                        ? 'bg-blue-700 text-white'
+                                        : 'bg-white text-slate-600 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>Available</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateRow(row.vehicle_id, { spare_wheel: 'N/A' })}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border-l border-blue-200 transition-colors ${
+                                      row.spare_wheel === 'N/A'
+                                        ? 'bg-amber-600 text-white'
+                                        : 'bg-white text-slate-600 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <span>N/A</span>
+                                  </button>
+                                </div>
+                              </td>
+
+                              {/* Wheel Covers: All Available + Custom Number */}
+                              <td className="px-3 py-3.5">
+                                <div className="space-y-1.5">
+                                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-blue-950 whitespace-nowrap">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(row.wheel_covers_all)}
+                                      onChange={(e) =>
+                                        updateRow(row.vehicle_id, {
+                                          wheel_covers_all: e.target.checked,
+                                          wheel_covers_count: e.target.checked
+                                            ? '4'
+                                            : row.wheel_covers_count || '0',
+                                        })
+                                      }
+                                      className="h-4 w-4 rounded border-blue-300 accent-cyan-600"
+                                    />
+                                    <span>All Available</span>
+                                  </label>
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-[11px] text-slate-500">Qty:</span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={20}
+                                      step={1}
+                                      value={row.wheel_covers_count}
+                                      onChange={(e) =>
+                                        updateRow(row.vehicle_id, {
+                                          wheel_covers_all: Boolean(row.wheel_covers_all),
+                                          wheel_covers_count: e.target.value,
+                                        })
+                                      }
+                                      aria-label={`Wheel covers count for ${row.reg_number}`}
+                                      className="w-16 rounded-lg border border-blue-200 bg-white px-2 py-1 font-mono text-xs tabular-nums text-blue-950 focus:border-cyan-500 focus:outline-none"
+                                    />
+                                  </div>
+                                </div>
+                              </td>
+
+                              {/* Wheel Caps: All Available + Custom Number */}
+                              <td className="px-3 py-3.5">
+                                <div className="space-y-1.5">
+                                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-blue-950 whitespace-nowrap">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(row.wheel_caps_all)}
+                                      onChange={(e) =>
+                                        updateRow(row.vehicle_id, {
+                                          wheel_caps_all: e.target.checked,
+                                          wheel_caps_count: e.target.checked
+                                            ? '4'
+                                            : row.wheel_caps_count || '0',
+                                        })
+                                      }
+                                      className="h-4 w-4 rounded border-blue-300 accent-cyan-600"
+                                    />
+                                    <span>All Available</span>
+                                  </label>
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-[11px] text-slate-500">Qty:</span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={20}
+                                      step={1}
+                                      value={row.wheel_caps_count}
+                                      onChange={(e) =>
+                                        updateRow(row.vehicle_id, {
+                                          wheel_caps_all: Boolean(row.wheel_caps_all),
+                                          wheel_caps_count: e.target.value,
+                                        })
+                                      }
+                                      aria-label={`Wheel caps count for ${row.reg_number}`}
+                                      className="w-16 rounded-lg border border-blue-200 bg-white px-2 py-1 font-mono text-xs tabular-nums text-blue-950 focus:border-cyan-500 focus:outline-none"
+                                    />
+                                  </div>
+                                </div>
+                              </td>
+                            </>
+                          )}
+
+                          {/* Remarks */}
+                          <td className="px-4 py-3.5">
+                            <textarea
+                              rows={2}
+                              maxLength={500}
+                              value={row.remarks}
+                              onChange={(e) => updateRow(row.vehicle_id, { remarks: e.target.value })}
+                              placeholder={isOutOnTrip ? 'Trip note (optional)...' : 'Comments or remarks...'}
+                              aria-label={`Remarks for ${row.reg_number}`}
+                              className="w-full min-w-[180px] rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-cyan-500 focus:outline-none"
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -655,11 +971,12 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
                         companyContact={companyContact}
                         documentCategory="Daily Vehicle Night Log Record"
                         documentTitle={`Night Log · ${log.log_date}`}
-                        subtitle={`Submitted by ${log.submitted_by_name}`}
+                        subtitle={`Inspection recorded by ${log.submitted_by_name}`}
                         metadata={[
-                          { label: 'Log #', value: String(log.id) },
                           { label: 'Server Time', value: formatHarareTime(log.logged_at) },
-                          { label: 'Vehicles Checked', value: String(log.vehicle_count) },
+                          { label: 'In Yard / Fleet', value: `${log.vehicles_in_yard} / ${log.total_fleet}` },
+                          { label: 'Out on Trip', value: String(log.vehicles_out_on_trip) },
+                          { label: 'Unlocked', value: String(log.vehicles_unlocked) },
                         ]}
                         rightSlot={
                           <button
@@ -685,23 +1002,57 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
                             <span>·</span>
                             <span className="font-mono tabular-nums">{formatHarareTime(log.logged_at)}</span>
                             <span>·</span>
-                            <span>Officer: <strong className="text-blue-950">{log.submitted_by_name}</strong></span>
+                            <span>Recorded by <strong className="text-blue-950">{log.submitted_by_name}</strong></span>
                           </div>
                           {log.notes && (
                             <p className="text-sm text-slate-600 line-clamp-1">{log.notes}</p>
                           )}
                         </div>
-                        <div className="flex items-center gap-3 shrink-0">
-                          <span className="font-mono tabular-nums text-xs font-semibold text-cyan-800">
-                            {log.vehicle_count} {log.vehicle_count === 1 ? 'vehicle' : 'vehicles'}
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 shrink-0 font-mono tabular-nums text-xs">
+                          <span className="font-semibold text-cyan-800">
+                            In Yard: {log.vehicles_in_yard}/{log.total_fleet}
                           </span>
-                          <span className="text-xs font-semibold text-blue-700">View Details</span>
+                          <span className="text-slate-600">Out: {log.vehicles_out_on_trip}</span>
+                          <span className={log.vehicles_unlocked > 0 ? 'font-bold text-red-700' : 'text-emerald-700'}>
+                            Unlocked: {log.vehicles_unlocked}
+                          </span>
+                          <span className="font-sans font-semibold text-blue-700">View Details</span>
                         </div>
                       </button>
                     )}
 
                     {isExpanded && (
                       <div>
+                        {/* Key Stats Summary Row */}
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 border-b border-blue-100 bg-slate-50/80 px-4 sm:px-5 py-3 text-xs">
+                          <div>
+                            <span className="text-slate-500 block">Total Fleet</span>
+                            <strong className="font-mono text-sm text-blue-950 tabular-nums">{log.total_fleet}</strong>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block">Vehicles in Yard</span>
+                            <strong className="font-mono text-sm text-cyan-700 tabular-nums">{log.vehicles_in_yard}</strong>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block">Out on Trip</span>
+                            <strong className="font-mono text-sm text-slate-800 tabular-nums">{log.vehicles_out_on_trip}</strong>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block">Vehicles Unlocked</span>
+                            <strong
+                              className={`font-mono text-sm tabular-nums ${
+                                log.vehicles_unlocked > 0 ? 'text-red-700' : 'text-emerald-700'
+                              }`}
+                            >
+                              {log.vehicles_unlocked}
+                            </strong>
+                          </div>
+                          <div className="col-span-2 sm:col-span-1">
+                            <span className="text-slate-500 block">Recorded By</span>
+                            <strong className="text-sm text-blue-950">{log.submitted_by_name}</strong>
+                          </div>
+                        </div>
+
                         {log.notes && (
                           <div className="border-b border-blue-100 bg-blue-50/30 px-4 sm:px-5 py-2.5 text-sm text-slate-700">
                             <span className="font-semibold text-blue-950">Yard Notes:</span> {log.notes}
@@ -721,42 +1072,85 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-blue-100 text-xs sm:text-sm">
-                              {log.entries.map((entry) => (
-                                <tr key={entry.id} className="hover:bg-slate-50/70">
-                                  <td className="px-4 py-2.5">
-                                    <div className="font-mono font-bold text-blue-950">{entry.reg_number}</div>
-                                    <div className="text-xs text-slate-500">{entry.make_model}</div>
-                                  </td>
-                                  <td className="px-3 py-2.5 font-semibold">
-                                    <span className={entry.doors_locked ? 'text-emerald-700' : 'text-red-700'}>
-                                      {entry.doors_locked ? '✓ Yes' : '✕ No'}
-                                    </span>
-                                  </td>
-                                  <td className="px-3 py-2.5 font-semibold">
-                                    <span className={entry.car_radio === 'Available' ? 'text-blue-800' : 'text-amber-700'}>
-                                      {entry.car_radio === 'Available' ? '✓ Available' : 'N/A'}
-                                    </span>
-                                  </td>
-                                  <td className="px-3 py-2.5 font-semibold">
-                                    <span className={entry.spare_wheel === 'Available' ? 'text-blue-800' : 'text-amber-700'}>
-                                      {entry.spare_wheel === 'Available' ? '✓ Available' : 'N/A'}
-                                    </span>
-                                  </td>
-                                  <td className="px-3 py-2.5 font-mono tabular-nums text-slate-800">
-                                    {entry.wheel_covers_all
-                                      ? `All Available (${entry.wheel_covers_count ?? 4})`
-                                      : `${entry.wheel_covers_count ?? 0}`}
-                                  </td>
-                                  <td className="px-3 py-2.5 font-mono tabular-nums text-slate-800">
-                                    {entry.wheel_caps_all
-                                      ? `All Available (${entry.wheel_caps_count ?? 4})`
-                                      : `${entry.wheel_caps_count ?? 0}`}
-                                  </td>
-                                  <td className="px-4 py-2.5 text-slate-700">
-                                    {entry.remarks || <span className="text-slate-400">—</span>}
-                                  </td>
-                                </tr>
-                              ))}
+                              {log.entries.map((entry) => {
+                                const outText = !entry.in_yard
+                                  ? getTripStatusBadgeText(entry.reg_number, entry.trip_status)
+                                  : null;
+                                return (
+                                  <tr
+                                    key={entry.id}
+                                    className={
+                                      !entry.in_yard
+                                        ? 'bg-slate-50/85 opacity-60'
+                                        : 'hover:bg-slate-50/70'
+                                    }
+                                  >
+                                    <td className="px-4 py-2.5">
+                                      <div className="font-mono font-bold text-blue-950">
+                                        {entry.reg_number}
+                                      </div>
+                                      <div className="text-xs text-slate-500">{entry.make_model}</div>
+                                      {outText && (
+                                        <div className="mt-0.5 text-[11px] font-semibold text-amber-800">
+                                          {outText}
+                                        </div>
+                                      )}
+                                    </td>
+                                    {!entry.in_yard ? (
+                                      <td colSpan={5} className="px-3 py-2.5 text-xs italic text-slate-500">
+                                        {outText ?? 'Not on yard'} — unmarked (—)
+                                      </td>
+                                    ) : (
+                                      <>
+                                        <td className="px-3 py-2.5 font-semibold">
+                                          <span
+                                            className={
+                                              entry.doors_locked ? 'text-emerald-700' : 'text-red-700'
+                                            }
+                                          >
+                                            {entry.doors_locked ? '✓ Yes' : '✕ No'}
+                                          </span>
+                                        </td>
+                                        <td className="px-3 py-2.5 font-semibold">
+                                          <span
+                                            className={
+                                              entry.car_radio === 'Available'
+                                                ? 'text-blue-800'
+                                                : 'text-amber-700'
+                                            }
+                                          >
+                                            {entry.car_radio === 'Available' ? '✓ Available' : 'N/A'}
+                                          </span>
+                                        </td>
+                                        <td className="px-3 py-2.5 font-semibold">
+                                          <span
+                                            className={
+                                              entry.spare_wheel === 'Available'
+                                                ? 'text-blue-800'
+                                                : 'text-amber-700'
+                                            }
+                                          >
+                                            {entry.spare_wheel === 'Available' ? '✓ Available' : 'N/A'}
+                                          </span>
+                                        </td>
+                                        <td className="px-3 py-2.5 font-mono tabular-nums text-slate-800">
+                                          {entry.wheel_covers_all
+                                            ? `All Available (${entry.wheel_covers_count ?? 4})`
+                                            : `${entry.wheel_covers_count ?? 0}`}
+                                        </td>
+                                        <td className="px-3 py-2.5 font-mono tabular-nums text-slate-800">
+                                          {entry.wheel_caps_all
+                                            ? `All Available (${entry.wheel_caps_count ?? 4})`
+                                            : `${entry.wheel_caps_count ?? 0}`}
+                                        </td>
+                                      </>
+                                    )}
+                                    <td className="px-4 py-2.5 text-slate-700">
+                                      {entry.remarks || <span className="text-slate-400">—</span>}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                             </tbody>
                           </table>
                         </div>

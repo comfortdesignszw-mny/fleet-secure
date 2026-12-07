@@ -471,20 +471,18 @@ export async function warmOfflineCaches(
       warmVehicleSketchImages().catch(() => undefined),
     ];
 
-    if (role === 'SUPERVISOR' || role === 'FLEET_MANAGER' || role === 'ADMIN') {
-      coreTasks.push(
-        api
-          .listNotifications({ limit: 50 })
-          .then((res) => {
-            writeCachedEntry<CachedNotificationsPayload>(CACHE_KEYS.notifications, {
-              items: res.items,
-              total: res.total,
-              unreadCount: res.unreadCount,
-            });
-          })
-          .catch(() => undefined)
-      );
-    }
+    coreTasks.push(
+      api
+        .listNotifications({ limit: 50 })
+        .then((res) => {
+          writeCachedEntry<CachedNotificationsPayload>(CACHE_KEYS.notifications, {
+            items: res.items,
+            total: res.total,
+            unreadCount: res.unreadCount,
+          });
+        })
+        .catch(() => undefined)
+    );
 
     if (role === 'SUPERVISOR' || role === 'ADMIN') {
       coreTasks.push(
