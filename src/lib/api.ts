@@ -1,4 +1,8 @@
 import type {
+  AnnouncementItem,
+  AnnouncementPriority,
+  AnnouncementReactionType,
+  AnnouncementReply,
   AppSettings,
   AuditLogEntry,
   AuditVerifyResult,
@@ -9,9 +13,12 @@ import type {
   ChecklistItemValue,
   ChecklistSummary,
   CompleteChecklistPayload,
+  CreateAnnouncementPayload,
   CreateChecklistPayload,
+  CreateOccurrenceBookPayload,
   CreateSubhirePayload,
   CreateTripOutPayload,
+  CreateVehicleNightLogPayload,
   DashboardData,
   Driver,
   DriverTempCredentials,
@@ -20,9 +27,11 @@ import type {
   GarageVisit,
   GarageVisitStatus,
   MaintenanceRecordType,
+  NightLogReminderStatus,
   NotificationChannel,
   NotificationRecipient,
   NotificationRecord,
+  OccurrenceBookEntry,
   PartsPurchaseRequest,
   ReleaseSubhirePayload,
   ReportPreviewData,
@@ -39,6 +48,8 @@ import type {
   VehicleCondition,
   VehicleFuelType,
   VehicleMaintenanceLog,
+  VehicleNightLogRecord,
+  VehicleNightLogTemplateRow,
   VehicleServiceDueSummary,
 } from '../shared/types';
 import {
@@ -1126,4 +1137,101 @@ export const api = {
     notifyMaintenanceUpdated();
     return res;
   },
+
+  // ---------------- DAILY VEHICLE NIGHT LOG ----------------
+  getNightLogTemplate: () =>
+    request<{
+      vehicles: VehicleNightLogTemplateRow[];
+      serverDateHarare: string;
+      serverTimestampIso: string;
+      reminderStatus: NightLogReminderStatus;
+    }>('/night-logs/template'),
+
+  getNightLogReminderStatus: () =>
+    request<{ reminderStatus: NightLogReminderStatus }>('/night-logs/reminder-status'),
+
+  listNightLogs: (params: { date?: string; limit?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.date) qs.set('date', params.date);
+    if (params.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{
+      items: VehicleNightLogRecord[];
+      reminderStatus: NightLogReminderStatus;
+    }>(`/night-logs${suffix}`);
+  },
+
+  createNightLog: async (payload: CreateVehicleNightLogPayload) => {
+    const res = await request<{ log: VehicleNightLogRecord }>('/night-logs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    requestNotificationsRefresh();
+    return res;
+  },
+
+  // ---------------- OCCURRENCE BOOK (OB) ----------------
+  listOccurrenceBook: (
+    params: { q?: string; date?: string; status?: 'pending' | 'confirmed' | ''; limit?: number } = {}
+  ) => {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set('q', params.q);
+    if (params.date) qs.set('date', params.date);
+    if (params.status) qs.set('status', params.status);
+    if (params.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ items: OccurrenceBookEntry[]; pendingCount: number }>(`/occurrence-book${suffix}`);
+  },
+
+  createOccurrenceBookEntry: (payload: CreateOccurrenceBookPayload) =>
+    request<{ entry: OccurrenceBookEntry }>('/occurrence-book', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  confirmOccurrenceBookRead: (id: number) =>
+    request<{ entry: OccurrenceBookEntry }>(`/occurrence-book/${id}/confirm-read`, {
+      method: 'POST',
+    }),
+
+  // ---------------- ANNOUNCEMENTS & NOTICES ----------------
+  listAnnouncements: () => request<{ items: AnnouncementItem[] }>('/announcements'),
+
+  createAnnouncement: (payload: CreateAnnouncementPayload) =>
+    request<{ announcement: AnnouncementItem }>('/announcements', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  toggleAnnouncementPin: (id: number, pinned: boolean) =>
+    request<{ announcement: AnnouncementItem }>(`/announcements/${id}/pin`, {
+      method: 'PATCH',
+      body: JSON.stringify({ pinned }),
+    }),
+
+  deleteAnnouncement: (id: number) =>
+    request<{ ok: boolean }>(`/announcements/${id}`, {
+      method: 'DELETE',
+    }),
+
+  replyAnnouncement: (id: number, body: string) =>
+    request<{ reply: AnnouncementReply }>(`/announcements/${id}/replies`, {
+      method: 'POST',
+      body: JSON.stringify({ body }),
+    }),
+
+  reactAnnouncement: (id: number, reaction: AnnouncementReactionType | null) =>
+    request<{
+      like_count: number;
+      dislike_count: number;
+      my_reaction: AnnouncementReactionType | null;
+    }>(`/announcements/${id}/react`, {
+      method: 'POST',
+      body: JSON.stringify({ reaction }),
+    }),
+
+  shareAnnouncement: (id: number) =>
+    request<{ share_count: number }>(`/announcements/${id}/share`, {
+      method: 'POST',
+    }),
 };

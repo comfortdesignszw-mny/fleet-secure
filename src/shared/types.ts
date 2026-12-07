@@ -1137,4 +1137,137 @@ export function evaluateChecklistVehicleMatch(
   };
 }
 
+// ==================== DAILY VEHICLE NIGHT LOG ====================
+
+export type AvailableNaChoice = 'Available' | 'N/A';
+
+export interface VehicleNightLogTemplateRow {
+  vehicle_id: number;
+  reg_number: string;
+  make_model: string;
+  vehicle_type: string;
+  derived_status: DerivedStatus;
+}
+
+export interface VehicleNightLogEntry {
+  id: number;
+  night_log_id: number;
+  vehicle_id: number;
+  reg_number: string;
+  make_model: string;
+  doors_locked: boolean;
+  car_radio: AvailableNaChoice;
+  spare_wheel: AvailableNaChoice;
+  wheel_covers_all: boolean;
+  wheel_covers_count: number | null;
+  wheel_caps_all: boolean;
+  wheel_caps_count: number | null;
+  remarks: string;
+}
+
+export interface VehicleNightLogRecord {
+  id: number;
+  tenant_id: number;
+  log_date: string;
+  logged_at: string;
+  submitted_by_user_id: number;
+  submitted_by_name: string;
+  vehicle_count: number;
+  notes: string;
+  created_at: string;
+  entries: VehicleNightLogEntry[];
+}
+
+export interface CreateVehicleNightLogEntryInput {
+  vehicle_id: number;
+  doors_locked: boolean;
+  car_radio: AvailableNaChoice;
+  spare_wheel: AvailableNaChoice;
+  wheel_covers_all: boolean;
+  wheel_covers_count: number | null;
+  wheel_caps_all: boolean;
+  wheel_caps_count: number | null;
+  remarks?: string;
+}
+
+export interface CreateVehicleNightLogPayload {
+  notes?: string;
+  entries: CreateVehicleNightLogEntryInput[];
+}
+
+export interface NightLogReminderStatus {
+  todayHarare: string;
+  currentHourHarare: number;
+  currentMinuteHarare: number;
+  inWindow: boolean;
+  hasTodayLog: boolean;
+  shouldRemindSupervisor: boolean;
+  windowLabel: string;
+}
+
+// ==================== OCCURRENCE BOOK (OB) ====================
+
+export interface OccurrenceBookEntry {
+  id: number;
+  tenant_id: number;
+  entry_number: number;
+  occurred_date: string;
+  occurred_at: string;
+  report_text: string;
+  reported_by_user_id: number;
+  reported_by_name: string;
+  read_confirmed: boolean;
+  read_confirmed_by_user_id: number | null;
+  read_confirmed_by_name: string | null;
+  read_confirmed_at: string | null;
+  created_at: string;
+}
+
+export interface CreateOccurrenceBookPayload {
+  report_text: string;
+}
+
+// ==================== ANNOUNCEMENTS & NOTICES ====================
+
+export type AnnouncementPriority = 'NORMAL' | 'IMPORTANT' | 'URGENT';
+export type AnnouncementReactionType = 'LIKE' | 'DISLIKE';
+
+export interface AnnouncementReply {
+  id: number;
+  announcement_id: number;
+  user_id: number;
+  author_name: string;
+  author_role: Role;
+  body: string;
+  created_at: string;
+}
+
+export interface AnnouncementItem {
+  id: number;
+  tenant_id: number;
+  title: string;
+  body: string;
+  priority: AnnouncementPriority;
+  pinned: boolean;
+  share_count: number;
+  created_by_user_id: number;
+  created_by_name: string;
+  created_by_role: Role;
+  created_at: string;
+  updated_at: string;
+  like_count: number;
+  dislike_count: number;
+  my_reaction: AnnouncementReactionType | null;
+  reply_count: number;
+  replies: AnnouncementReply[];
+}
+
+export interface CreateAnnouncementPayload {
+  title: string;
+  body: string;
+  priority?: AnnouncementPriority;
+  pinned?: boolean;
+}
+
+
 

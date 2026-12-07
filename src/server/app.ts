@@ -24,7 +24,10 @@ import {
   type DemoSeedCounts,
 } from './seed';
 import { notifyManagersInApp, registerNotificationRoutes } from './notifications';
+import { registerAnnouncementRoutes } from './announcements';
 import { registerMaintenanceRoutes } from './maintenance';
+import { registerNightLogRoutes } from './nightLogs';
+import { registerOccurrenceBookRoutes } from './occurrenceBook';
 import { registerReportRoutes } from './reports';
 import {
   enforceRateLimit,
@@ -1758,6 +1761,30 @@ export function createApp() {
   });
 
   registerSubhireRoutes(app, {
+    requireAuth,
+    requirePinChanged,
+    requireRole,
+    getClientIp,
+    getUserAgent,
+  });
+
+  registerNightLogRoutes(app, {
+    requireAuth,
+    requirePinChanged,
+    requireRole,
+    getClientIp,
+    getUserAgent,
+  });
+
+  registerOccurrenceBookRoutes(app, {
+    requireAuth,
+    requirePinChanged,
+    requireRole,
+    getClientIp,
+    getUserAgent,
+  });
+
+  registerAnnouncementRoutes(app, {
     requireAuth,
     requirePinChanged,
     requireRole,

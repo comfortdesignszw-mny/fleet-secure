@@ -4,7 +4,9 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Bell,
+  BookOpen,
   Car,
   ClipboardCheck,
   ClipboardList,
@@ -13,7 +15,9 @@ import {
   Home,
   KeyRound,
   LogOut,
+  Megaphone,
   Menu,
+  Moon,
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
@@ -58,12 +62,14 @@ import {
   toHarareYmd,
   type AppSettings,
   type ChecklistSummary,
+  type NightLogReminderStatus,
   type SubhireReceipt,
   type TripFlag,
   type TripSummary,
   type UserPublic,
   type Vehicle,
 } from './shared/types';
+import { AnnouncementsView } from './components/AnnouncementsView';
 import { AppFooter } from './components/AppFooter';
 import { AuditLogView } from './components/AuditLogView';
 import {
@@ -77,7 +83,9 @@ import { FleetMaintenanceView } from './components/FleetMaintenanceView';
 import { HelpView } from './components/HelpView';
 import { HomeView, type NavSection, type PendingYardRestore } from './components/HomeView';
 import { LoginView } from './components/LoginView';
+import { NightLogView } from './components/NightLogView';
 import { NotificationsView } from './components/NotificationsView';
+import { OccurrenceBookView } from './components/OccurrenceBookView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OnboardingWalkthroughModal } from './components/OnboardingWalkthroughModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -127,6 +135,7 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [highUnreadNotifications, setHighUnreadNotifications] = useState(0);
+  const [nightLogReminder, setNightLogReminder] = useState<NightLogReminderStatus | null>(null);
   const [showWalkthrough, setShowWalkthrough] = useState(false);
   const [pendingQueueCount, setPendingQueueCount] = useState<number>(
     () => getOfflineQueue().length
@@ -372,6 +381,10 @@ export default function App() {
       return;
     }
 
+    if (user.role !== 'SUPERVISOR') {
+      setNightLogReminder(null);
+    }
+
     let cancelled = false;
     const canScanOverdue =
       user.role === 'SUPERVISOR' || user.role === 'FLEET_MANAGER' || user.role === 'ADMIN';
@@ -380,7 +393,7 @@ export default function App() {
         checkOverdue && canScanOverdue
           ? api.checkOverdueHires().catch(() => undefined)
           : Promise.resolve();
-      void preCheck.then(() =>
+      void preCheck.then(() => {
         api
           .getUnreadNotificationsCount()
           .then((res) => {
@@ -393,8 +406,18 @@ export default function App() {
           })
           .catch(() => {
             // Ignore transient offline errors
-          })
-      );
+          });
+        if (user.role === 'SUPERVISOR') {
+          api
+            .getNightLogReminderStatus()
+            .then((res) => {
+              if (!cancelled) setNightLogReminder(res.reminderStatus);
+            })
+            .catch(() => {
+              // Ignore transient offline errors
+            });
+        }
+      });
     };
 
     refreshCount(true);
@@ -495,6 +518,14 @@ export default function App() {
     { id: 'vehicles', label: en.nav.vehicles, icon: Car, visible: true },
     { id: 'maintenance', label: en.nav.maintenance, icon: Wrench, visible: true },
     { id: 'drivers', label: en.nav.drivers, icon: Users, visible: true },
+    { id: 'night_log', label: en.nav.nightLog, icon: Moon, visible: isSupervisorOrAdmin },
+    {
+      id: 'occurrence_book',
+      label: en.nav.occurrenceBook,
+      icon: BookOpen,
+      visible: isSupervisorOrAdmin,
+    },
+    { id: 'announcements', label: en.nav.announcements, icon: Megaphone, visible: true },
     { id: 'notifications', label: en.nav.notifications, icon: Bell, visible: isAlertRecipient },
     { id: 'audit', label: en.nav.auditLog, icon: ShieldCheck, visible: isSupervisorOrAdmin },
     { id: 'reports', label: en.nav.reports, icon: FileSpreadsheet, visible: isSupervisorOrAdmin },
@@ -953,6 +984,35 @@ export default function App() {
             </div>
           )}
 
+        {user.role === 'SUPERVISOR' &&
+          !user.must_change_pin &&
+          nightLogReminder?.shouldRemindSupervisor &&
+          section !== 'night_log' && (
+            <div className="px-4 sm:px-6 pt-3 max-w-6xl w-full mx-auto">
+              <div
+                role="region"
+                aria-label="Daily Vehicle Night Log evening reminder"
+                className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 shadow-xs"
+              >
+                <div className="flex items-center gap-2.5">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                  <span>
+                    <strong>Evening Vehicle Night Log Due ({nightLogReminder.windowLabel}):</strong>{' '}
+                    Please record today&apos;s vehicle night log entries for{' '}
+                    <span className="font-mono font-semibold">{nightLogReminder.todayHarare}</span>.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigateTo('night_log')}
+                  className="min-h-[38px] rounded-lg bg-amber-700 px-3.5 text-xs font-semibold text-white hover:bg-amber-800 whitespace-nowrap shrink-0"
+                >
+                  Open Night Log
+                </button>
+              </div>
+            </div>
+          )}
+
         {/* Mobile Drawer */}
         {mobileMenuOpen && (
           <div className="fixed inset-0 z-50 flex md:hidden">
@@ -1149,6 +1209,31 @@ export default function App() {
               onCancelReturnToForm={handleCancelChecklistReturn}
             />
           )}
+          {!user.must_change_pin && section === 'night_log' && isSupervisorOrAdmin && (
+            <NightLogView
+              currentUser={user}
+              companyName={settings.company_name}
+              companyLogo={settings.company_logo}
+              companyAddress={settings.company_address}
+              companyContact={settings.contact_numbers}
+            />
+          )}
+          {!user.must_change_pin && section === 'occurrence_book' && isSupervisorOrAdmin && (
+            <OccurrenceBookView
+              currentUser={user}
+              companyName={settings.company_name}
+              companyLogo={settings.company_logo}
+              companyAddress={settings.company_address}
+              companyContact={settings.contact_numbers}
+            />
+          )}
+          {!user.must_change_pin && section === 'announcements' && (
+            <AnnouncementsView
+              currentUser={user}
+              companyName={settings.company_name}
+              companyLogo={settings.company_logo}
+            />
+          )}
           {!user.must_change_pin && section === 'notifications' && isAlertRecipient && (
             <NotificationsView
               focusedNotificationId={selectedNotificationId}
@@ -1156,6 +1241,7 @@ export default function App() {
               onOpenTrip={(tid) => navigateTo('trips', tid)}
               onOpenChecklists={() => navigateTo('checklists')}
               onOpenMaintenance={() => navigateTo('maintenance')}
+              onOpenNightLog={() => navigateTo('night_log')}
               onUnreadCountChanged={(cnt) => {
                 setUnreadNotifications(cnt);
                 if (cnt === 0) setHighUnreadNotifications(0);

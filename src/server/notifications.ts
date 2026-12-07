@@ -229,6 +229,121 @@ function toHarareDateStr(date: Date): string {
   }).format(date);
 }
 
+function getHarareHourMinute(date: Date): { dateStr: string; hour: number; minute: number } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Harare',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+  const rawHour = Number(get('hour'));
+  return {
+    dateStr: `${get('year')}-${get('month')}-${get('day')}`,
+    hour: rawHour === 24 ? 0 : rawHour,
+    minute: Number(get('minute')),
+  };
+}
+
+/**
+ * Alerts Security Supervisors ONLY (`roles: ['SUPERVISOR']`) between 18:00 and 20:00 Africa/Harare
+ * if today's Daily Vehicle Night Log ('vehicle night log entries') has not yet been submitted.
+ */
+export async function checkAndNotifyNightLogReminder(
+  db: D1DatabaseLike,
+  options?: DispatchOptions & { now?: Date }
+): Promise<{ checked: number; newlyNotified: number }> {
+  try {
+    const now = options?.now ?? new Date();
+    const { dateStr: todayHarare, hour, minute } = getHarareHourMinute(now);
+
+    // Reminder only fires during the evening 1800hrs to 2000hrs window
+    if (hour < 18 || hour >= 20) {
+      return { checked: 0, newlyNotified: 0 };
+    }
+
+    const tenantIds = await resolveTargetTenantIds(db, options?.tenantId);
+    let totalChecked = 0;
+    let totalNotified = 0;
+
+    for (const tenantId of tenantIds) {
+      totalChecked++;
+
+      const existingLog = await db
+        .prepare(`SELECT id FROM vehicle_night_logs WHERE tenant_id = ? AND log_date = ? LIMIT 1`)
+        .bind(tenantId, todayHarare)
+        .first<{ id: number }>();
+      if (existingLog) continue;
+
+      const { results: prevAudits } = await db
+        .prepare(
+          `SELECT new_json FROM audit_log
+           WHERE tenant_id = ?
+             AND action = 'NIGHT_LOG_REMINDER_SENT'
+             AND entity = 'vehicle_night_logs'
+           ORDER BY id DESC
+           LIMIT 10`
+        )
+        .bind(tenantId)
+        .all<{ new_json: string | null }>();
+
+      const alreadySentToday = prevAudits.some((row) => {
+        if (!row.new_json) return false;
+        try {
+          const parsed = JSON.parse(row.new_json) as { log_date?: string };
+          return parsed.log_date === todayHarare;
+        } catch {
+          return false;
+        }
+      });
+      if (alreadySentToday) continue;
+
+      const hh = String(hour).padStart(2, '0');
+      const mm = String(minute).padStart(2, '0');
+
+      await notifyManagersInApp(
+        db,
+        {
+          eventType: 'NIGHT_LOG_REMINDER',
+          priority: 'HIGH',
+          title: `Daily Vehicle Night Log Due (${todayHarare} · ${hh}:${mm})`,
+          body: `It is ${hh}:${mm} (18:00–20:00 window) and today's Daily Vehicle Night Log entries for ${todayHarare} have not yet been submitted. Please inspect all fleet vehicles (doors locked, car radio, spare wheel, wheel covers & caps) and submit the Night Log now.`,
+        },
+        {
+          ...options,
+          tenantId,
+          roles: ['SUPERVISOR'], // Strictly Security Supervisors ONLY
+        }
+      );
+
+      await recordAudit(db, {
+        tenantId,
+        userId: null,
+        username: 'system',
+        userRole: 'SYSTEM',
+        action: 'NIGHT_LOG_REMINDER_SENT',
+        entity: 'vehicle_night_logs',
+        entityId: todayHarare,
+        newValue: {
+          log_date: todayHarare,
+          harare_time: `${hh}:${mm}`,
+          target_roles: ['SUPERVISOR'],
+        },
+      });
+
+      totalNotified++;
+    }
+
+    return { checked: totalChecked, newlyNotified: totalNotified };
+  } catch (err) {
+    console.error('Night log reminder check error:', err);
+    return { checked: 0, newlyNotified: 0 };
+  }
+}
+
 /**
  * Scans open HIRE trips against `overdue_hire_hours` and `expected_return_date` per tenant,
  * creating HIGH-priority alerts once per overdue / due-return trip.
@@ -1002,6 +1117,11 @@ export function registerNotificationRoutes(
           waitUntil,
           tenantId,
         });
+        await checkAndNotifyNightLogReminder(c.env.DB, {
+          env: c.env,
+          waitUntil,
+          tenantId,
+        });
       }
       if (user.role === 'ADMIN' || user.role === 'FLEET_MANAGER') {
         await checkAndNotifyVehicleServiceDues(c.env.DB, {
@@ -1054,6 +1174,11 @@ export function registerNotificationRoutes(
           tenantId,
         });
         await checkAndNotifyChecklistAlerts(c.env.DB, {
+          env: c.env,
+          waitUntil,
+          tenantId,
+        });
+        await checkAndNotifyNightLogReminder(c.env.DB, {
           env: c.env,
           waitUntil,
           tenantId,
@@ -1195,6 +1320,14 @@ export function registerNotificationRoutes(
               tenantId,
             })
           : { checked: 0, newlyNotified: 0 };
+      const nightLogResult =
+        user.role === 'SUPERVISOR' || user.role === 'ADMIN'
+          ? await checkAndNotifyNightLogReminder(c.env.DB, {
+              env: c.env,
+              waitUntil,
+              tenantId,
+            })
+          : { checked: 0, newlyNotified: 0 };
       const serviceResult =
         user.role === 'FLEET_MANAGER' || user.role === 'ADMIN'
           ? await checkAndNotifyVehicleServiceDues(c.env.DB, {
@@ -1205,11 +1338,19 @@ export function registerNotificationRoutes(
           : { checked: 0, newlyNotified: 0 };
 
       return c.json({
-        checked: hireResult.checked + checklistResult.checked + serviceResult.checked,
+        checked:
+          hireResult.checked +
+          checklistResult.checked +
+          nightLogResult.checked +
+          serviceResult.checked,
         newlyNotified:
-          hireResult.newlyNotified + checklistResult.newlyNotified + serviceResult.newlyNotified,
+          hireResult.newlyNotified +
+          checklistResult.newlyNotified +
+          nightLogResult.newlyNotified +
+          serviceResult.newlyNotified,
         overdueHires: hireResult,
         checklistAlerts: checklistResult,
+        nightLogReminders: nightLogResult,
         serviceDues: serviceResult,
       });
     }

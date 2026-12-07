@@ -40,6 +40,7 @@ interface NotificationsViewProps {
   onOpenTrip: (tripId: number) => void;
   onOpenChecklists?: () => void;
   onOpenMaintenance?: () => void;
+  onOpenNightLog?: () => void;
   onUnreadCountChanged?: (unreadCount: number) => void;
 }
 
@@ -63,6 +64,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   onOpenTrip,
   onOpenChecklists,
   onOpenMaintenance,
+  onOpenNightLog,
   onUnreadCountChanged,
 }) => {
   const [initialCache] = useState(() =>
@@ -281,6 +283,13 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       await handleMarkRead(item);
     }
     onOpenChecklists?.();
+  };
+
+  const handleOpenRelatedNightLog = async (item: NotificationRecord) => {
+    if (!item.read_at) {
+      await handleMarkRead(item);
+    }
+    onOpenNightLog?.();
   };
 
   return (
@@ -559,6 +568,17 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                         className="cyan-glow-btn inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-4 text-sm font-semibold whitespace-nowrap"
                       >
                         <span>Open Maintenance</span>
+                        <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
+
+                    {item.event_type === 'NIGHT_LOG_REMINDER' && onOpenNightLog && (
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenRelatedNightLog(item)}
+                        className="cyan-glow-btn inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-4 text-sm font-semibold whitespace-nowrap"
+                      >
+                        <span>Open Night Log</span>
                         <ArrowRight className="h-4 w-4" aria-hidden="true" />
                       </button>
                     )}
