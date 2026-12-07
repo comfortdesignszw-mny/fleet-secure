@@ -276,6 +276,7 @@ test('Daily Vehicle Night Log: strict RBAC, directory lookup, custom wheel count
   );
 
   // SUPERVISOR submits today's Daily Vehicle Night Log
+  // (v1 uses Wheel Covers -> no Wheel Caps; v2 uses Wheel Caps -> no Wheel Covers)
   const postRes = await app.fetch(
     new Request('http://localhost/api/night-logs', {
       method: 'POST',
@@ -290,8 +291,6 @@ test('Daily Vehicle Night Log: strict RBAC, directory lookup, custom wheel count
             spare_wheel: 'Available',
             wheel_covers_all: true,
             wheel_covers_count: 4,
-            wheel_caps_all: true,
-            wheel_caps_count: 4,
             remarks: 'Clean and parked in Bay 2',
           },
           {
@@ -299,11 +298,9 @@ test('Daily Vehicle Night Log: strict RBAC, directory lookup, custom wheel count
             doors_locked: false,
             car_radio: 'N/A',
             spare_wheel: 'Available',
-            wheel_covers_all: false,
-            wheel_covers_count: 3,
             wheel_caps_all: false,
             wheel_caps_count: 2,
-            remarks: 'Left front wheel cover & 2 caps missing on return',
+            remarks: '2 wheel caps missing on return',
           },
         ],
       }),
@@ -315,9 +312,14 @@ test('Daily Vehicle Night Log: strict RBAC, directory lookup, custom wheel count
   assert.equal(createdBody.log.log_date, todayHarare);
   assert.equal(createdBody.log.submitted_by_name, 'Tariro Security Supervisor');
   assert.equal(createdBody.log.entries.length, 2);
+  assert.equal(createdBody.log.entries[0].wheel_covers_all, true);
+  assert.equal(createdBody.log.entries[0].wheel_covers_count, 4);
+  assert.equal(createdBody.log.entries[0].wheel_caps_all, null);
+  assert.equal(createdBody.log.entries[0].wheel_caps_count, null);
   assert.equal(createdBody.log.entries[1].doors_locked, false);
-  assert.equal(createdBody.log.entries[1].wheel_covers_all, false);
-  assert.equal(createdBody.log.entries[1].wheel_covers_count, 3);
+  assert.equal(createdBody.log.entries[1].wheel_covers_all, null);
+  assert.equal(createdBody.log.entries[1].wheel_covers_count, null);
+  assert.equal(createdBody.log.entries[1].wheel_caps_all, false);
   assert.equal(createdBody.log.entries[1].wheel_caps_count, 2);
 
   // History lists the submitted log & reminder status clears

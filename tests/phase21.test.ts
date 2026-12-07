@@ -575,10 +575,35 @@ test('Phase 21C: Night Log trip detection, yard selection without Yes/No marks, 
   assert.equal(yardTpl?.open_trip_type, null);
   assert.equal(yardTpl?.open_trip_label, null);
 
+  // Attempting to mark BOTH Wheel Covers and Wheel Caps on any vehicle must be rejected (400)
+  const bothWheelRes = await app.fetch(
+    new Request('http://localhost/api/night-logs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: sup.cookie },
+      body: JSON.stringify({
+        entries: [
+          {
+            vehicle_id: vYardLockedId,
+            in_yard: true,
+            doors_locked: true,
+            car_radio: 'Available',
+            spare_wheel: 'Available',
+            wheel_covers_all: true,
+            wheel_covers_count: 4,
+            wheel_caps_all: false,
+            wheel_caps_count: 2,
+          },
+        ],
+      }),
+    }),
+    env
+  );
+  assert.equal(bothWheelRes.status, 400);
+
   // Submit night log:
   // - Hire & Errand vehicles marked in_yard: false (even if a client erroneously sends doors_locked: true, server strips to null)
   // - vRemovedId explicitly removed from yard (in_yard: false, NOT_ON_YARD) -> no Yes/No or Available/N/A marks!
-  // - vYardLockedId (doors_locked: true) & vYardUnlockedId (doors_locked: false) inspected in yard
+  // - vYardLockedId uses Wheel Covers only (no Wheel Caps); vYardUnlockedId uses Wheel Caps only (no Wheel Covers)
   const submitRes = await app.fetch(
     new Request('http://localhost/api/night-logs', {
       method: 'POST',
@@ -619,7 +644,7 @@ test('Phase 21C: Night Log trip detection, yard selection without Yes/No marks, 
             car_radio: 'Available',
             spare_wheel: 'Available',
             wheel_covers_all: true,
-            wheel_caps_all: true,
+            wheel_covers_count: 4,
             remarks: 'Bay 1',
           },
           {
@@ -628,8 +653,6 @@ test('Phase 21C: Night Log trip detection, yard selection without Yes/No marks, 
             doors_locked: false,
             car_radio: 'Available',
             spare_wheel: 'N/A',
-            wheel_covers_all: false,
-            wheel_covers_count: 3,
             wheel_caps_all: false,
             wheel_caps_count: 2,
             remarks: 'Driver side lock stiff',
@@ -652,6 +675,7 @@ test('Phase 21C: Night Log trip detection, yard selection without Yes/No marks, 
   const hireEntry = log.entries.find((e) => e.vehicle_id === vHireId)!;
   const errandEntry = log.entries.find((e) => e.vehicle_id === vErrandId)!;
   const removedEntry = log.entries.find((e) => e.vehicle_id === vRemovedId)!;
+  const lockedEntry = log.entries.find((e) => e.vehicle_id === vYardLockedId)!;
   const unlockedEntry = log.entries.find((e) => e.vehicle_id === vYardUnlockedId)!;
 
   for (const nonYard of [hireEntry, errandEntry, removedEntry]) {
@@ -667,8 +691,19 @@ test('Phase 21C: Night Log trip detection, yard selection without Yes/No marks, 
   assert.equal(hireEntry.trip_status, 'OUT_ON_HIRE');
   assert.equal(errandEntry.trip_status, 'OUT_ON_ERRAND');
   assert.equal(removedEntry.trip_status, 'NOT_ON_YARD');
+
+  assert.equal(lockedEntry.in_yard, true);
+  assert.equal(lockedEntry.wheel_covers_all, true);
+  assert.equal(lockedEntry.wheel_covers_count, 4);
+  assert.equal(lockedEntry.wheel_caps_all, null);
+  assert.equal(lockedEntry.wheel_caps_count, null);
+
   assert.equal(unlockedEntry.in_yard, true);
   assert.equal(unlockedEntry.doors_locked, false);
+  assert.equal(unlockedEntry.wheel_covers_all, null);
+  assert.equal(unlockedEntry.wheel_covers_count, null);
+  assert.equal(unlockedEntry.wheel_caps_all, false);
+  assert.equal(unlockedEntry.wheel_caps_count, 2);
 });
 
 test('Phase 21D: Pre-Phase 21 legacy database runtime migration preserves data and supports nullable night-log entries & announcement images/tags', async () => {

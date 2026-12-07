@@ -324,27 +324,32 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
         return;
       }
 
-      const coversAll = Boolean(row.wheel_covers_all);
+      const coversAll = row.wheel_covers_all === true;
       const coversNum =
         row.wheel_covers_count.trim() === '' ? null : Number(row.wheel_covers_count);
-      if (!coversAll && (coversNum === null || !Number.isInteger(coversNum) || coversNum < 0 || coversNum > 20)) {
-        setError(`Enter a valid Wheel Covers number (0–20) or check All Available for ${row.reg_number}.`);
-        return;
-      }
       if (coversNum !== null && (!Number.isInteger(coversNum) || coversNum < 0 || coversNum > 20)) {
         setError(`Wheel Covers count for ${row.reg_number} must be between 0 and 20.`);
         return;
       }
+      const hasCovers = coversAll || (coversNum !== null && coversNum > 0);
+      const coversProvided = coversAll || coversNum !== null;
 
-      const capsAll = Boolean(row.wheel_caps_all);
+      const capsAll = row.wheel_caps_all === true;
       const capsNum =
         row.wheel_caps_count.trim() === '' ? null : Number(row.wheel_caps_count);
-      if (!capsAll && (capsNum === null || !Number.isInteger(capsNum) || capsNum < 0 || capsNum > 20)) {
-        setError(`Enter a valid Wheel Caps number (0–20) or check All Available for ${row.reg_number}.`);
-        return;
-      }
       if (capsNum !== null && (!Number.isInteger(capsNum) || capsNum < 0 || capsNum > 20)) {
         setError(`Wheel Caps count for ${row.reg_number} must be between 0 and 20.`);
+        return;
+      }
+      const hasCaps = capsAll || (capsNum !== null && capsNum > 0);
+      const capsProvided = capsAll || capsNum !== null;
+
+      if (hasCovers && hasCaps) {
+        setError(`${row.reg_number} cannot have both Wheel Covers and Wheel Caps at the same time.`);
+        return;
+      }
+      if (!coversProvided && !capsProvided) {
+        setError(`Mark either Wheel Covers or Wheel Caps (or enter 0 if none) for ${row.reg_number}.`);
         return;
       }
 
@@ -356,10 +361,10 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
         doors_locked: row.doors_locked,
         car_radio: row.car_radio,
         spare_wheel: row.spare_wheel,
-        wheel_covers_all: coversAll,
-        wheel_covers_count: coversNum,
-        wheel_caps_all: capsAll,
-        wheel_caps_count: capsNum,
+        wheel_covers_all: hasCaps ? null : coversProvided ? coversAll : null,
+        wheel_covers_count: hasCaps ? null : coversProvided ? (coversNum ?? 4) : null,
+        wheel_caps_all: hasCovers ? null : capsProvided ? capsAll : null,
+        wheel_caps_count: hasCovers ? null : capsProvided ? (capsNum ?? 4) : null,
         remarks: row.remarks.trim(),
       });
     }
@@ -618,6 +623,12 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
                         row.open_trip_label
                       );
                       const rowMuted = !row.in_yard;
+                      const hasCoversMarked =
+                        row.wheel_covers_all === true ||
+                        (row.wheel_covers_count.trim() !== '' && Number(row.wheel_covers_count) > 0);
+                      const hasCapsMarked =
+                        row.wheel_caps_all === true ||
+                        (row.wheel_caps_count.trim() !== '' && Number(row.wheel_caps_count) > 0);
 
                       return (
                         <tr
@@ -772,22 +783,31 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
                                 </div>
                               </td>
 
-                              {/* Wheel Covers: All Available + Custom Number */}
-                              <td className="px-3 py-3.5">
+                              {/* Wheel Covers: All Available + Custom Number (fades out if Wheel Caps is marked) */}
+                              <td className={`px-3 py-3.5 transition-opacity ${hasCapsMarked ? 'opacity-40' : ''}`}>
                                 <div className="space-y-1.5">
-                                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-blue-950 whitespace-nowrap">
+                                  <label
+                                    className={`inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap ${
+                                      hasCapsMarked
+                                        ? 'cursor-not-allowed text-slate-400'
+                                        : 'cursor-pointer text-blue-950'
+                                    }`}
+                                  >
                                     <input
                                       type="checkbox"
+                                      disabled={hasCapsMarked}
                                       checked={Boolean(row.wheel_covers_all)}
-                                      onChange={(e) =>
+                                      onChange={(e) => {
+                                        const checked = e.target.checked;
                                         updateRow(row.vehicle_id, {
-                                          wheel_covers_all: e.target.checked,
-                                          wheel_covers_count: e.target.checked
-                                            ? '4'
-                                            : row.wheel_covers_count || '0',
-                                        })
-                                      }
-                                      className="h-4 w-4 rounded border-blue-300 accent-cyan-600"
+                                          wheel_covers_all: checked ? true : null,
+                                          wheel_covers_count: checked ? '4' : '',
+                                          ...(checked
+                                            ? { wheel_caps_all: null, wheel_caps_count: '' }
+                                            : {}),
+                                        });
+                                      }}
+                                      className="h-4 w-4 rounded border-blue-300 accent-cyan-600 disabled:cursor-not-allowed"
                                     />
                                     <span>All Available</span>
                                   </label>
@@ -798,36 +818,57 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
                                       min={0}
                                       max={20}
                                       step={1}
+                                      disabled={hasCapsMarked}
                                       value={row.wheel_covers_count}
-                                      onChange={(e) =>
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        const numericVal = val.trim() === '' ? null : Number(val);
+                                        const activatingCovers = numericVal !== null && numericVal > 0;
                                         updateRow(row.vehicle_id, {
-                                          wheel_covers_all: Boolean(row.wheel_covers_all),
-                                          wheel_covers_count: e.target.value,
-                                        })
-                                      }
+                                          wheel_covers_all: val.trim() === '' && !row.wheel_covers_all ? null : Boolean(row.wheel_covers_all),
+                                          wheel_covers_count: val,
+                                          ...(activatingCovers
+                                            ? { wheel_caps_all: null, wheel_caps_count: '' }
+                                            : {}),
+                                        });
+                                      }}
                                       aria-label={`Wheel covers count for ${row.reg_number}`}
-                                      className="w-16 rounded-lg border border-blue-200 bg-white px-2 py-1 font-mono text-xs tabular-nums text-blue-950 focus:border-cyan-500 focus:outline-none"
+                                      className="w-16 rounded-lg border border-blue-200 bg-white px-2 py-1 font-mono text-xs tabular-nums text-blue-950 focus:border-cyan-500 focus:outline-none disabled:bg-slate-100 disabled:cursor-not-allowed"
                                     />
                                   </div>
+                                  {hasCapsMarked && (
+                                    <div className="text-[10px] font-medium text-slate-500">
+                                      No covers (uses wheel caps)
+                                    </div>
+                                  )}
                                 </div>
                               </td>
 
-                              {/* Wheel Caps: All Available + Custom Number */}
-                              <td className="px-3 py-3.5">
+                              {/* Wheel Caps: All Available + Custom Number (fades out if Wheel Covers is marked) */}
+                              <td className={`px-3 py-3.5 transition-opacity ${hasCoversMarked ? 'opacity-40' : ''}`}>
                                 <div className="space-y-1.5">
-                                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-blue-950 whitespace-nowrap">
+                                  <label
+                                    className={`inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap ${
+                                      hasCoversMarked
+                                        ? 'cursor-not-allowed text-slate-400'
+                                        : 'cursor-pointer text-blue-950'
+                                    }`}
+                                  >
                                     <input
                                       type="checkbox"
+                                      disabled={hasCoversMarked}
                                       checked={Boolean(row.wheel_caps_all)}
-                                      onChange={(e) =>
+                                      onChange={(e) => {
+                                        const checked = e.target.checked;
                                         updateRow(row.vehicle_id, {
-                                          wheel_caps_all: e.target.checked,
-                                          wheel_caps_count: e.target.checked
-                                            ? '4'
-                                            : row.wheel_caps_count || '0',
-                                        })
-                                      }
-                                      className="h-4 w-4 rounded border-blue-300 accent-cyan-600"
+                                          wheel_caps_all: checked ? true : null,
+                                          wheel_caps_count: checked ? '4' : '',
+                                          ...(checked
+                                            ? { wheel_covers_all: null, wheel_covers_count: '' }
+                                            : {}),
+                                        });
+                                      }}
+                                      className="h-4 w-4 rounded border-blue-300 accent-cyan-600 disabled:cursor-not-allowed"
                                     />
                                     <span>All Available</span>
                                   </label>
@@ -838,17 +879,29 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
                                       min={0}
                                       max={20}
                                       step={1}
+                                      disabled={hasCoversMarked}
                                       value={row.wheel_caps_count}
-                                      onChange={(e) =>
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        const numericVal = val.trim() === '' ? null : Number(val);
+                                        const activatingCaps = numericVal !== null && numericVal > 0;
                                         updateRow(row.vehicle_id, {
-                                          wheel_caps_all: Boolean(row.wheel_caps_all),
-                                          wheel_caps_count: e.target.value,
-                                        })
-                                      }
+                                          wheel_caps_all: val.trim() === '' && !row.wheel_caps_all ? null : Boolean(row.wheel_caps_all),
+                                          wheel_caps_count: val,
+                                          ...(activatingCaps
+                                            ? { wheel_covers_all: null, wheel_covers_count: '' }
+                                            : {}),
+                                        });
+                                      }}
                                       aria-label={`Wheel caps count for ${row.reg_number}`}
-                                      className="w-16 rounded-lg border border-blue-200 bg-white px-2 py-1 font-mono text-xs tabular-nums text-blue-950 focus:border-cyan-500 focus:outline-none"
+                                      className="w-16 rounded-lg border border-blue-200 bg-white px-2 py-1 font-mono text-xs tabular-nums text-blue-950 focus:border-cyan-500 focus:outline-none disabled:bg-slate-100 disabled:cursor-not-allowed"
                                     />
                                   </div>
+                                  {hasCoversMarked && (
+                                    <div className="text-[10px] font-medium text-slate-500">
+                                      No caps (uses wheel covers)
+                                    </div>
+                                  )}
                                 </div>
                               </td>
                             </>
@@ -1134,14 +1187,22 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
                                           </span>
                                         </td>
                                         <td className="px-3 py-2.5 font-mono tabular-nums text-slate-800">
-                                          {entry.wheel_covers_all
-                                            ? `All Available (${entry.wheel_covers_count ?? 4})`
-                                            : `${entry.wheel_covers_count ?? 0}`}
+                                          {entry.wheel_covers_all === null && entry.wheel_covers_count === null ? (
+                                            <span className="text-slate-400">—</span>
+                                          ) : entry.wheel_covers_all ? (
+                                            `All Available (${entry.wheel_covers_count ?? 4})`
+                                          ) : (
+                                            `${entry.wheel_covers_count ?? 0}`
+                                          )}
                                         </td>
                                         <td className="px-3 py-2.5 font-mono tabular-nums text-slate-800">
-                                          {entry.wheel_caps_all
-                                            ? `All Available (${entry.wheel_caps_count ?? 4})`
-                                            : `${entry.wheel_caps_count ?? 0}`}
+                                          {entry.wheel_caps_all === null && entry.wheel_caps_count === null ? (
+                                            <span className="text-slate-400">—</span>
+                                          ) : entry.wheel_caps_all ? (
+                                            `All Available (${entry.wheel_caps_count ?? 4})`
+                                          ) : (
+                                            `${entry.wheel_caps_count ?? 0}`
+                                          )}
                                         </td>
                                       </>
                                     )}

@@ -490,55 +490,70 @@ export function registerNightLogRoutes(
           );
         }
 
-        const coversAll = Boolean(entry.wheel_covers_all);
+        const hasCoversAll = entry.wheel_covers_all === true;
         let coversCount: number | null =
           entry.wheel_covers_count === null ||
           entry.wheel_covers_count === undefined ||
           String(entry.wheel_covers_count).trim() === ''
             ? null
             : Number(entry.wheel_covers_count);
-        if (!coversAll && coversCount === null) {
-          return c.json(
-            {
-              error: `Enter the number of Wheel Covers (or mark All Available) for ${vehicle.reg_number}.`,
-            },
-            400
-          );
-        }
         if (coversCount !== null && (!Number.isInteger(coversCount) || coversCount < 0 || coversCount > 20)) {
           return c.json(
             { error: `Wheel Covers count for ${vehicle.reg_number} must be between 0 and 20.` },
             400
           );
         }
-        if (coversAll && coversCount === null) {
+        if (hasCoversAll && coversCount === null) {
           coversCount = 4;
         }
+        const coversProvided = entry.wheel_covers_all !== undefined && entry.wheel_covers_all !== null
+          ? (hasCoversAll || coversCount !== null)
+          : coversCount !== null;
+        const hasWheelCovers = hasCoversAll || (coversCount !== null && coversCount > 0);
 
-        const capsAll = Boolean(entry.wheel_caps_all);
+        const hasCapsAll = entry.wheel_caps_all === true;
         let capsCount: number | null =
           entry.wheel_caps_count === null ||
           entry.wheel_caps_count === undefined ||
           String(entry.wheel_caps_count).trim() === ''
             ? null
             : Number(entry.wheel_caps_count);
-        if (!capsAll && capsCount === null) {
-          return c.json(
-            {
-              error: `Enter the number of Wheel Caps (or mark All Available) for ${vehicle.reg_number}.`,
-            },
-            400
-          );
-        }
         if (capsCount !== null && (!Number.isInteger(capsCount) || capsCount < 0 || capsCount > 20)) {
           return c.json(
             { error: `Wheel Caps count for ${vehicle.reg_number} must be between 0 and 20.` },
             400
           );
         }
-        if (capsAll && capsCount === null) {
+        if (hasCapsAll && capsCount === null) {
           capsCount = 4;
         }
+        const capsProvided = entry.wheel_caps_all !== undefined && entry.wheel_caps_all !== null
+          ? (hasCapsAll || capsCount !== null)
+          : capsCount !== null;
+        const hasWheelCaps = hasCapsAll || (capsCount !== null && capsCount > 0);
+
+        if (hasWheelCovers && hasWheelCaps) {
+          return c.json(
+            {
+              error: `${vehicle.reg_number} cannot have both Wheel Covers and Wheel Caps at the same time. Mark only one.`,
+            },
+            400
+          );
+        }
+
+        if (!coversProvided && !capsProvided) {
+          return c.json(
+            {
+              error: `Mark either Wheel Covers or Wheel Caps (or enter 0 if none) for ${vehicle.reg_number}.`,
+            },
+            400
+          );
+        }
+
+        const storedCoversAll = hasWheelCaps ? null : coversProvided ? (hasCoversAll ? 1 : 0) : null;
+        const storedCoversCount = hasWheelCaps ? null : coversProvided ? coversCount : null;
+        const storedCapsAll = hasWheelCovers ? null : capsProvided ? (hasCapsAll ? 1 : 0) : null;
+        const storedCapsCount = hasWheelCovers ? null : capsProvided ? capsCount : null;
 
         validatedRows.push({
           vehicle_id: vehicleId,
@@ -550,10 +565,10 @@ export function registerNightLogRoutes(
           doors_locked: entry.doors_locked ? 1 : 0,
           car_radio: entry.car_radio,
           spare_wheel: entry.spare_wheel,
-          wheel_covers_all: coversAll ? 1 : 0,
-          wheel_covers_count: coversCount,
-          wheel_caps_all: capsAll ? 1 : 0,
-          wheel_caps_count: capsCount,
+          wheel_covers_all: storedCoversAll,
+          wheel_covers_count: storedCoversCount,
+          wheel_caps_all: storedCapsAll,
+          wheel_caps_count: storedCapsCount,
           remarks,
         });
       }
