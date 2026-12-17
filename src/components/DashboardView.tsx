@@ -173,7 +173,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Fleet Dashboard
             </h2>
           ) : (
-            <h1 className="font-display text-2xl font-bold text-blue-950">Fleet Dashboard</h1>
+            <h1 className="page-heading-fluid font-bold text-blue-950">Fleet Dashboard</h1>
           )}
           <p className="mt-1 text-base text-slate-600">
             Live overview of vehicle availability, mileage, fuel estimates, and alerts.

@@ -461,7 +461,7 @@ export const AnnouncementsView: React.FC<AnnouncementsViewProps> = ({
             />
           )}
           <div className="min-w-0">
-            <h1 className="font-display text-2xl font-bold text-blue-950 flex items-center gap-2">
+            <h1 className="page-heading-fluid font-bold text-blue-950 flex items-center gap-2">
               <Megaphone className="h-6 w-6 text-cyan-600 shrink-0" aria-hidden="true" />
               <span className="truncate">Announcements &amp; Notices</span>
             </h1>

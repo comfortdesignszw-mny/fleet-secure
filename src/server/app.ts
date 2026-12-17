@@ -125,6 +125,7 @@ function mapUserRow(row: Record<string, unknown>): UserPublic {
     username: String(row.username),
     full_name: String(row.full_name),
     role: row.role as Role,
+    branch: row.branch !== undefined && row.branch !== null ? String(row.branch) : '',
     active: Number(row.active) === 1,
     must_change_pin: Number(row.must_change_pin) === 1,
     driver_id: row.driver_id !== null && row.driver_id !== undefined ? Number(row.driver_id) : null,
@@ -372,7 +373,7 @@ export function createApp() {
       return c.json({ error: 'Your session has expired. Please sign in again.' }, 401);
     }
     const row = await c.env.DB.prepare(
-      `SELECT u.id, u.tenant_id, u.username, u.full_name, u.role, u.active, u.must_change_pin, u.driver_id, u.created_at,
+      `SELECT u.id, u.tenant_id, u.username, u.full_name, u.role, u.branch, u.active, u.must_change_pin, u.driver_id, u.created_at,
               t.active AS tenant_active
        FROM users u
        JOIN tenants t ON t.id = u.tenant_id
@@ -580,7 +581,7 @@ export function createApp() {
         .run();
 
       const createdRow = await c.env.DB.prepare(
-        'SELECT id, tenant_id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ?'
+        'SELECT id, tenant_id, username, full_name, role, branch, active, must_change_pin, driver_id, created_at FROM users WHERE id = ?'
       )
         .bind(newId)
         .first<Record<string, unknown>>();
@@ -746,7 +747,7 @@ export function createApp() {
     }
 
     const candidatesRes = await c.env.DB.prepare(
-      `SELECT u.id, u.tenant_id, u.username, u.full_name, u.role, u.pin_hash, u.active, u.must_change_pin, u.driver_id, u.created_at,
+      `SELECT u.id, u.tenant_id, u.username, u.full_name, u.role, u.branch, u.pin_hash, u.active, u.must_change_pin, u.driver_id, u.created_at,
               t.active AS tenant_active
        FROM users u
        JOIN tenants t ON t.id = u.tenant_id
@@ -928,7 +929,7 @@ export function createApp() {
       return c.json({ authenticated: false, user: null });
     }
     const row = await c.env.DB.prepare(
-      `SELECT u.id, u.tenant_id, u.username, u.full_name, u.role, u.active, u.must_change_pin, u.driver_id, u.created_at,
+      `SELECT u.id, u.tenant_id, u.username, u.full_name, u.role, u.branch, u.active, u.must_change_pin, u.driver_id, u.created_at,
               t.active AS tenant_active
        FROM users u
        JOIN tenants t ON t.id = u.tenant_id
@@ -1006,7 +1007,7 @@ export function createApp() {
     });
 
     const updatedRow = await c.env.DB.prepare(
-      'SELECT id, tenant_id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ? AND tenant_id = ?'
+      'SELECT id, tenant_id, username, full_name, role, branch, active, must_change_pin, driver_id, created_at FROM users WHERE id = ? AND tenant_id = ?'
     )
       .bind(user.id, user.tenant_id)
       .first<Record<string, unknown>>();
@@ -1149,7 +1150,7 @@ export function createApp() {
       .first<{ total: number }>();
 
     const { results } = await c.env.DB.prepare(
-      `SELECT id, tenant_id, username, full_name, role, active, must_change_pin, driver_id, created_at
+      `SELECT id, tenant_id, username, full_name, role, branch, active, must_change_pin, driver_id, created_at
        FROM users ${whereSql}
        ORDER BY active DESC, full_name ASC
        LIMIT ? OFFSET ?`
@@ -1167,7 +1168,7 @@ export function createApp() {
 
   app.post('/users', requireAuth, requirePinChanged(), requireRole(['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER']), async (c) => {
     const actor = c.get('user')!;
-    let body: { username?: string; full_name?: string; role?: Role; pin?: string; driver_id?: number | null };
+    let body: { username?: string; full_name?: string; role?: Role; branch?: string; pin?: string; driver_id?: number | null };
     try {
       body = await c.req.json();
     } catch {
@@ -1177,6 +1178,7 @@ export function createApp() {
     const username = (body.username || '').trim().toLowerCase();
     const fullName = (body.full_name || '').trim();
     const role = body.role;
+    const branch = (body.branch || '').trim();
     const pin = String(body.pin || '').trim();
     const driverId =
       body.driver_id !== undefined && body.driver_id !== null && Number(body.driver_id) > 0
@@ -1229,10 +1231,10 @@ export function createApp() {
     const tempPinEnc = await encryptTempSecret(pin, getSessionSecret(c.env));
     const insertUser = async () =>
       c.env.DB.prepare(
-        `INSERT INTO users (tenant_id, username, full_name, role, pin_hash, active, must_change_pin, driver_id, temp_pin_enc)
-         VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?)`
+        `INSERT INTO users (tenant_id, username, full_name, role, branch, pin_hash, active, must_change_pin, driver_id, temp_pin_enc)
+         VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?)`
       )
-        .bind(actor.tenant_id, username, fullName, role, pinHash, driverId, tempPinEnc)
+        .bind(actor.tenant_id, username, fullName, role, branch, pinHash, driverId, tempPinEnc)
         .run();
 
     let res;
@@ -1285,7 +1287,7 @@ export function createApp() {
     }
 
     const createdRow = await c.env.DB.prepare(
-      'SELECT id, tenant_id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ? AND tenant_id = ?'
+      'SELECT id, tenant_id, username, full_name, role, branch, active, must_change_pin, driver_id, created_at FROM users WHERE id = ? AND tenant_id = ?'
     )
       .bind(newId, actor.tenant_id)
       .first<Record<string, unknown>>();
@@ -1304,6 +1306,7 @@ export function createApp() {
         username: created.username,
         full_name: created.full_name,
         role: created.role,
+        branch: created.branch ?? '',
         driver_id: driverId,
       },
       ip: getClientIp(c),
@@ -1321,7 +1324,7 @@ export function createApp() {
     }
 
     const existingRow = await c.env.DB.prepare(
-      'SELECT id, tenant_id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ? AND tenant_id = ?'
+      'SELECT id, tenant_id, username, full_name, role, branch, active, must_change_pin, driver_id, created_at FROM users WHERE id = ? AND tenant_id = ?'
     )
       .bind(targetId, actor.tenant_id)
       .first<Record<string, unknown>>();
@@ -1332,7 +1335,7 @@ export function createApp() {
 
     const oldUser = mapUserRow(existingRow);
 
-    let body: { full_name?: string; role?: Role; active?: boolean; resetPin?: string };
+    let body: { full_name?: string; role?: Role; branch?: string; active?: boolean; resetPin?: string };
     try {
       body = await c.req.json();
     } catch {
@@ -1341,6 +1344,7 @@ export function createApp() {
 
     const nextFullName = body.full_name !== undefined ? body.full_name.trim() : oldUser.full_name;
     const nextRole = body.role !== undefined ? body.role : oldUser.role;
+    const nextBranch = body.branch !== undefined ? body.branch.trim() : (oldUser.branch ?? '');
     const nextActive = body.active !== undefined ? Boolean(body.active) : oldUser.active;
 
     if (!nextFullName || nextFullName.length < 2) {
@@ -1375,13 +1379,13 @@ export function createApp() {
         const newHash = await hashPin(resetPin);
         const tempPinEnc = await encryptTempSecret(resetPin, getSessionSecret(c.env));
         await c.env.DB.prepare(
-          `UPDATE users SET full_name = ?, role = ?, active = ?, pin_hash = ?, must_change_pin = 1, temp_pin_enc = ? WHERE id = ? AND tenant_id = ?`
+          `UPDATE users SET full_name = ?, role = ?, branch = ?, active = ?, pin_hash = ?, must_change_pin = 1, temp_pin_enc = ? WHERE id = ? AND tenant_id = ?`
         )
-          .bind(nextFullName, nextRole, nextActive ? 1 : 0, newHash, tempPinEnc, targetId, actor.tenant_id)
+          .bind(nextFullName, nextRole, nextBranch, nextActive ? 1 : 0, newHash, tempPinEnc, targetId, actor.tenant_id)
           .run();
       } else {
-        await c.env.DB.prepare(`UPDATE users SET full_name = ?, role = ?, active = ? WHERE id = ? AND tenant_id = ?`)
-          .bind(nextFullName, nextRole, nextActive ? 1 : 0, targetId, actor.tenant_id)
+        await c.env.DB.prepare(`UPDATE users SET full_name = ?, role = ?, branch = ?, active = ? WHERE id = ? AND tenant_id = ?`)
+          .bind(nextFullName, nextRole, nextBranch, nextActive ? 1 : 0, targetId, actor.tenant_id)
           .run();
       }
       return { invalidPin: false as const };
@@ -1433,7 +1437,7 @@ export function createApp() {
     }
 
     const updatedRow = await c.env.DB.prepare(
-      'SELECT id, tenant_id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ? AND tenant_id = ?'
+      'SELECT id, tenant_id, username, full_name, role, branch, active, must_change_pin, driver_id, created_at FROM users WHERE id = ? AND tenant_id = ?'
     )
       .bind(targetId, actor.tenant_id)
       .first<Record<string, unknown>>();
@@ -1447,10 +1451,11 @@ export function createApp() {
       action: body.resetPin ? 'USER_PIN_RESET' : 'USER_UPDATED',
       entity: 'users',
       entityId: targetId,
-      oldValue: { full_name: oldUser.full_name, role: oldUser.role, active: oldUser.active },
+      oldValue: { full_name: oldUser.full_name, role: oldUser.role, branch: oldUser.branch ?? '', active: oldUser.active },
       newValue: {
         full_name: updatedUser.full_name,
         role: updatedUser.role,
+        branch: updatedUser.branch ?? '',
         active: updatedUser.active,
         pin_reset: Boolean(body.resetPin),
       },
@@ -1477,7 +1482,7 @@ export function createApp() {
       }
 
       const existingRow = await c.env.DB.prepare(
-        'SELECT id, tenant_id, username, full_name, role, active, must_change_pin, driver_id, created_at FROM users WHERE id = ? AND tenant_id = ?'
+        'SELECT id, tenant_id, username, full_name, role, branch, active, must_change_pin, driver_id, created_at FROM users WHERE id = ? AND tenant_id = ?'
       )
         .bind(targetId, actor.tenant_id)
         .first<Record<string, unknown>>();
@@ -1563,6 +1568,15 @@ export function createApp() {
       await c.env.DB.prepare(
         'UPDATE parts_purchase_requests SET authorized_by = NULL WHERE authorized_by = ? AND tenant_id = ?'
       )
+        .bind(targetId, actor.tenant_id)
+        .run();
+      await c.env.DB.prepare('UPDATE external_garages SET created_by = NULL WHERE created_by = ? AND tenant_id = ?')
+        .bind(targetId, actor.tenant_id)
+        .run();
+      await c.env.DB.prepare('UPDATE parts_inventory SET created_by = NULL WHERE created_by = ? AND tenant_id = ?')
+        .bind(targetId, actor.tenant_id)
+        .run();
+      await c.env.DB.prepare('UPDATE vehicle_parts_tracking SET created_by = NULL WHERE created_by = ? AND tenant_id = ?')
         .bind(targetId, actor.tenant_id)
         .run();
       await c.env.DB.prepare('UPDATE subhire_receipts SET released_by = NULL WHERE released_by = ? AND tenant_id = ?')

@@ -95,7 +95,7 @@ export const HelpView: React.FC<HelpViewProps> = ({ userRole, onReplayWalkthroug
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="font-display text-2xl font-bold text-blue-950">Help &amp; Staff Guide</h1>
+          <h1 className="page-heading-fluid font-bold text-blue-950">Help &amp; Staff Guide</h1>
           <p className="mt-1 text-base text-slate-600">
             Plain-English instructions for your role ({ROLE_LABELS[userRole]}).
           </p>

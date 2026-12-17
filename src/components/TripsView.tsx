@@ -454,7 +454,7 @@ export const TripsView: React.FC<TripsViewProps> = ({
                     Trip #{detail.trip.id} · {detail.trip.trip_type} · {detail.trip.status}
                     {detail.corrections.length > 0 && ' · Corrected'}
                   </div>
-                  <h1 className="mt-1 font-display text-2xl font-bold text-blue-950">
+                  <h1 className="mt-1 page-heading-fluid font-bold text-blue-950">
                     {detail.trip.reg_number} — {detail.trip.make_model}
                   </h1>
                   <div className="mt-1 text-base text-slate-700">
@@ -1009,7 +1009,7 @@ export const TripsView: React.FC<TripsViewProps> = ({
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="font-display text-2xl font-bold text-blue-950">Trips & Record Book</h1>
+        <h1 className="page-heading-fluid font-bold text-blue-950">Trips & Record Book</h1>
         <p className="mt-1 text-base text-slate-600">
           Every hire and errand recorded permanently. Tap any trip to view flags, fuel totals, or corrections.
         </p>

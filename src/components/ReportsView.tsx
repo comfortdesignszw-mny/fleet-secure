@@ -287,7 +287,7 @@ export const ReportsView: React.FC = () => {
   return (
     <div className="space-y-6">
       <div className="no-print">
-        <h1 className="font-display text-2xl font-bold text-blue-950">Reports &amp; Exports</h1>
+        <h1 className="page-heading-fluid font-bold text-blue-950">Reports &amp; Exports</h1>
         <p className="mt-1 text-base text-slate-600">
           Download clean records for Excel, printable PDF reports with your company details, JSON, or Markdown.
         </p>

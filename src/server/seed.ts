@@ -25,6 +25,7 @@ const SCHEMA_STATEMENTS = [
     must_change_pin INTEGER NOT NULL DEFAULT 1 CHECK (must_change_pin IN (0, 1)),
     driver_id INTEGER,
     temp_pin_enc TEXT,
+    branch TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     UNIQUE (tenant_id, username)
   )`,
@@ -70,6 +71,9 @@ const SCHEMA_STATEMENTS = [
     last_fuel_level TEXT,
     next_service_due_km INTEGER,
     next_service_mileage INTEGER,
+    branch TEXT NOT NULL DEFAULT '',
+    ownership_type TEXT NOT NULL DEFAULT 'COMPANY' CHECK (ownership_type IN ('COMPANY', 'SUBHIRED')),
+    defleeted INTEGER NOT NULL DEFAULT 0 CHECK (defleeted IN (0, 1)),
     active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   )`,
@@ -219,10 +223,25 @@ const SCHEMA_STATEMENTS = [
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   )`,
   `CREATE INDEX IF NOT EXISTS idx_maint_vehicle_date ON vehicle_maintenance_logs(vehicle_id, service_date)`,
+  `CREATE TABLE IF NOT EXISTS external_garages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
+    name TEXT NOT NULL,
+    address TEXT NOT NULL DEFAULT '',
+    contact_number TEXT NOT NULL DEFAULT '',
+    contact_person TEXT NOT NULL DEFAULT '',
+    location TEXT NOT NULL DEFAULT '',
+    specialty TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
   `CREATE TABLE IF NOT EXISTS garage_visits (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
     vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
+    garage_id INTEGER REFERENCES external_garages(id),
     visit_date TEXT NOT NULL,
     workshop_name TEXT NOT NULL,
     reason TEXT NOT NULL,
@@ -484,6 +503,41 @@ const SCHEMA_STATEMENTS = [
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     PRIMARY KEY (announcement_id, user_id)
   )`,
+  `CREATE TABLE IF NOT EXISTS parts_inventory (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
+    part_name TEXT NOT NULL,
+    part_number TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'ORDINARY_STOCK' CHECK (category IN ('VEHICLE_SPECIFIC', 'ORDINARY_STOCK')),
+    vehicle_id INTEGER REFERENCES vehicles(id),
+    quantity_on_hand INTEGER NOT NULL DEFAULT 1 CHECK (quantity_on_hand >= 0),
+    unit TEXT NOT NULL DEFAULT 'pcs',
+    unit_cost REAL,
+    supplier TEXT NOT NULL DEFAULT '',
+    source_request_id INTEGER REFERENCES parts_purchase_requests(id),
+    notes TEXT NOT NULL DEFAULT '',
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS vehicle_parts_tracking (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
+    vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
+    part_id INTEGER REFERENCES parts_inventory(id),
+    part_name TEXT NOT NULL,
+    installed_date TEXT NOT NULL,
+    installed_odometer_km INTEGER NOT NULL CHECK (installed_odometer_km >= 0),
+    service_interval_km INTEGER NOT NULL CHECK (service_interval_km >= 1),
+    due_odometer_km INTEGER NOT NULL CHECK (due_odometer_km >= 0),
+    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'REPLACED')),
+    replaced_at TEXT,
+    replaced_odometer_km INTEGER,
+    notified_due_at TEXT,
+    notes TEXT NOT NULL DEFAULT '',
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
 ];
 
 async function ensureSchemaTables(db: D1DatabaseLike): Promise<void> {
@@ -598,6 +652,7 @@ export async function ensureUsersRoleConstraintAllowsFleetManager(
     const tenantExpr = meta.colMap.has('tenant_id') ? 'COALESCE(tenant_id, 1)' : '1';
     const driverExpr = meta.colMap.has('driver_id') ? 'driver_id' : 'NULL';
     const tempPinExpr = meta.colMap.has('temp_pin_enc') ? 'temp_pin_enc' : 'NULL';
+    const branchExpr = meta.colMap.has('branch') ? "COALESCE(branch, '')" : "''";
 
     const createUsersSql = `CREATE TABLE users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -610,6 +665,7 @@ export async function ensureUsersRoleConstraintAllowsFleetManager(
       must_change_pin INTEGER NOT NULL DEFAULT 1 CHECK (must_change_pin IN (0, 1)),
       driver_id INTEGER,
       temp_pin_enc TEXT,
+      branch TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
       UNIQUE (tenant_id, username)
     )`;
@@ -618,8 +674,8 @@ export async function ensureUsersRoleConstraintAllowsFleetManager(
       backupName: 'users_v6_backup',
       tableName: 'users',
       createSql: createUsersSql,
-      insertSql: `INSERT INTO users (id, tenant_id, username, full_name, role, pin_hash, active, must_change_pin, driver_id, temp_pin_enc, created_at)
-                  SELECT id, ${tenantExpr}, username, full_name, role, pin_hash, active, must_change_pin, ${driverExpr}, ${tempPinExpr}, created_at FROM users_v6_backup`,
+      insertSql: `INSERT INTO users (id, tenant_id, username, full_name, role, pin_hash, active, must_change_pin, driver_id, temp_pin_enc, branch, created_at)
+                  SELECT id, ${tenantExpr}, username, full_name, role, pin_hash, active, must_change_pin, ${driverExpr}, ${tempPinExpr}, ${branchExpr}, created_at FROM users_v6_backup`,
       postSqlStatements: [
         'CREATE INDEX IF NOT EXISTS idx_users_tenant ON users(tenant_id)',
         'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_tenant_username ON users(tenant_id, LOWER(username))',
@@ -722,6 +778,17 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     if (!vColNames.has('last_fuel_level')) {
       await db.exec('ALTER TABLE vehicles ADD COLUMN last_fuel_level TEXT');
     }
+    if (!vColNames.has('branch')) {
+      await db.exec("ALTER TABLE vehicles ADD COLUMN branch TEXT NOT NULL DEFAULT ''");
+    }
+    if (!vColNames.has('ownership_type')) {
+      await db.exec(
+        "ALTER TABLE vehicles ADD COLUMN ownership_type TEXT NOT NULL DEFAULT 'COMPANY' CHECK (ownership_type IN ('COMPANY', 'SUBHIRED'))"
+      );
+    }
+    if (!vColNames.has('defleeted')) {
+      await db.exec('ALTER TABLE vehicles ADD COLUMN defleeted INTEGER NOT NULL DEFAULT 0 CHECK (defleeted IN (0, 1))');
+    }
   } catch {
     // Ignore if already exists
   }
@@ -739,7 +806,7 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     // Ignore
   }
 
-  // Ensure additive credential-handoff columns exist on users before rebuilding
+  // Ensure additive credential-handoff & branch columns exist on users before rebuilding
   try {
     const userCols = await db.prepare('PRAGMA table_info(users)').all<{ name: string }>();
     const uColNames = new Set(userCols.results.map((c) => c.name));
@@ -748,6 +815,9 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     }
     if (!uColNames.has('temp_pin_enc')) {
       await db.prepare('ALTER TABLE users ADD COLUMN temp_pin_enc TEXT').run();
+    }
+    if (!uColNames.has('branch')) {
+      await db.prepare("ALTER TABLE users ADD COLUMN branch TEXT NOT NULL DEFAULT ''").run();
     }
   } catch {
     // Ignore
@@ -939,6 +1009,9 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
         last_fuel_level TEXT,
         next_service_due_km INTEGER,
         next_service_mileage INTEGER,
+        branch TEXT NOT NULL DEFAULT '',
+        ownership_type TEXT NOT NULL DEFAULT 'COMPANY' CHECK (ownership_type IN ('COMPANY', 'SUBHIRED')),
+        defleeted INTEGER NOT NULL DEFAULT 0 CHECK (defleeted IN (0, 1)),
         active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
         created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
       )`;
@@ -947,6 +1020,11 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
       const vehFuelExpr = vehMeta.colMap.has('fuel_type') ? "COALESCE(fuel_type, 'petrol')" : "'petrol'";
       const vehCondExpr = vehMeta.colMap.has('condition') ? "COALESCE(condition, 'Good')" : "'Good'";
       const vehKmExpr = vehMeta.colMap.has('last_known_mileage') ? 'COALESCE(last_known_mileage, 0)' : '0';
+      const vehBranchExpr = vehMeta.colMap.has('branch') ? "COALESCE(branch, '')" : "''";
+      const vehOwnerExpr = vehMeta.colMap.has('ownership_type')
+        ? "COALESCE(ownership_type, 'COMPANY')"
+        : "'COMPANY'";
+      const vehDefleetedExpr = vehMeta.colMap.has('defleeted') ? 'COALESCE(defleeted, 0)' : '0';
       const vehActiveExpr = vehMeta.colMap.has('active') ? 'COALESCE(active, 1)' : '1';
       const vehCreatedExpr = vehMeta.colMap.has('created_at')
         ? "COALESCE(created_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
@@ -959,12 +1037,12 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
         insertSql: `INSERT INTO vehicles (
             id, tenant_id, reg_number, vehicle_type, vehicle_class, make_model, colour, fuel_type,
             condition, last_known_mileage, last_closing_mileage, last_fuel_level,
-            next_service_due_km, next_service_mileage, active, created_at
+            next_service_due_km, next_service_mileage, branch, ownership_type, defleeted, active, created_at
           )
           SELECT
             id, ${tenantExpr}, reg_number, vehicle_type, vehicle_class, make_model, ${vehCol('colour', 'NULL')}, ${vehFuelExpr},
             ${vehCondExpr}, ${vehKmExpr}, ${vehCol('last_closing_mileage', 'NULL')}, ${vehCol('last_fuel_level', 'NULL')},
-            ${vehCol('next_service_due_km', 'NULL')}, ${vehCol('next_service_mileage', 'NULL')}, ${vehActiveExpr}, ${vehCreatedExpr}
+            ${vehCol('next_service_due_km', 'NULL')}, ${vehCol('next_service_mileage', 'NULL')}, ${vehBranchExpr}, ${vehOwnerExpr}, ${vehDefleetedExpr}, ${vehActiveExpr}, ${vehCreatedExpr}
           FROM vehicles_v6_backup`,
         postSqlStatements: [
           'CREATE INDEX IF NOT EXISTS idx_vehicles_tenant ON vehicles(tenant_id)',
@@ -1507,11 +1585,12 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     },
     {
       name: 'garage_visits',
-      cols: ['id', 'tenant_id', 'vehicle_id', 'visit_date', 'workshop_name', 'reason', 'odometer_km', 'estimated_cost', 'actual_cost', 'approval_status', 'visit_status', 'notes', 'requested_by', 'approved_by', 'approved_at', 'approval_notes', 'created_at'],
+      cols: ['id', 'tenant_id', 'vehicle_id', 'garage_id', 'visit_date', 'workshop_name', 'reason', 'odometer_km', 'estimated_cost', 'actual_cost', 'approval_status', 'visit_status', 'notes', 'requested_by', 'approved_by', 'approved_at', 'approval_notes', 'created_at'],
       createSql: `CREATE TABLE garage_visits (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
         vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
+        garage_id INTEGER REFERENCES external_garages(id),
         visit_date TEXT NOT NULL,
         workshop_name TEXT NOT NULL,
         reason TEXT NOT NULL,
@@ -1724,8 +1803,13 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
         ],
       });
     }
+
+    const gvMeta = await getTableMeta(db, 'garage_visits');
+    if (!gvMeta.colMap.has('garage_id')) {
+      await db.prepare('ALTER TABLE garage_visits ADD COLUMN garage_id INTEGER REFERENCES external_garages(id)').run();
+    }
   } catch (err) {
-    console.warn('Phase 21 night log & announcements upgrade warning:', err);
+    console.warn('Phase 21/22 schema upgrade warning:', err);
   }
 
   // Ensure all single-column & composite tenant indexes exist across ALL tables
@@ -1735,6 +1819,7 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     'CREATE INDEX IF NOT EXISTS idx_users_username ON users(username)',
     'CREATE INDEX IF NOT EXISTS idx_users_username_lower ON users(LOWER(username))',
     'CREATE INDEX IF NOT EXISTS idx_users_tenant_role_active ON users(tenant_id, role, active)',
+    'CREATE INDEX IF NOT EXISTS idx_users_tenant_branch ON users(tenant_id, branch)',
     'CREATE INDEX IF NOT EXISTS idx_users_driver_id ON users(driver_id)',
 
     'CREATE INDEX IF NOT EXISTS idx_drivers_tenant ON drivers(tenant_id)',
@@ -1746,6 +1831,9 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
 
     'CREATE INDEX IF NOT EXISTS idx_vehicles_tenant ON vehicles(tenant_id)',
     'CREATE INDEX IF NOT EXISTS idx_vehicles_tenant_active ON vehicles(tenant_id, active)',
+    'CREATE INDEX IF NOT EXISTS idx_vehicles_tenant_branch ON vehicles(tenant_id, branch)',
+    'CREATE INDEX IF NOT EXISTS idx_vehicles_tenant_ownership ON vehicles(tenant_id, ownership_type)',
+    'CREATE INDEX IF NOT EXISTS idx_vehicles_tenant_defleeted ON vehicles(tenant_id, defleeted)',
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_vehicles_tenant_reg ON vehicles(tenant_id, UPPER(reg_number))',
 
     'CREATE INDEX IF NOT EXISTS idx_trips_tenant ON trips(tenant_id)',
@@ -1776,8 +1864,16 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     'CREATE INDEX IF NOT EXISTS idx_notifications_tenant_inbox ON notifications(tenant_id, recipient_user_id, read_at, id DESC)',
     'CREATE INDEX IF NOT EXISTS idx_notifications_subhire ON notifications(tenant_id, event_type, subhire_id)',
     'CREATE INDEX IF NOT EXISTS idx_vehicle_maintenance_logs_tenant ON vehicle_maintenance_logs(tenant_id)',
+    'CREATE INDEX IF NOT EXISTS idx_external_garages_tenant ON external_garages(tenant_id, active, name)',
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_external_garages_tenant_name ON external_garages(tenant_id, LOWER(name))',
     'CREATE INDEX IF NOT EXISTS idx_garage_visits_tenant ON garage_visits(tenant_id)',
+    'CREATE INDEX IF NOT EXISTS idx_garage_visits_tenant_garage ON garage_visits(tenant_id, garage_id)',
+    'CREATE INDEX IF NOT EXISTS idx_garage_visits_tenant_status ON garage_visits(tenant_id, approval_status, visit_status)',
     'CREATE INDEX IF NOT EXISTS idx_parts_purchase_requests_tenant ON parts_purchase_requests(tenant_id)',
+    'CREATE INDEX IF NOT EXISTS idx_parts_inventory_tenant ON parts_inventory(tenant_id, category, id DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_parts_inventory_vehicle ON parts_inventory(tenant_id, vehicle_id)',
+    'CREATE INDEX IF NOT EXISTS idx_vpt_tenant_status ON vehicle_parts_tracking(tenant_id, status, due_odometer_km)',
+    'CREATE INDEX IF NOT EXISTS idx_vpt_tenant_vehicle ON vehicle_parts_tracking(tenant_id, vehicle_id, status)',
     'CREATE INDEX IF NOT EXISTS idx_checklist_item_templates_tenant ON checklist_item_templates(tenant_id)',
     'CREATE INDEX IF NOT EXISTS idx_checklists_tenant ON checklists(tenant_id)',
     'CREATE INDEX IF NOT EXISTS idx_checklists_tenant_status ON checklists(tenant_id, status, deleted_at, id DESC)',
@@ -1987,6 +2083,47 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
            THEN RAISE(ABORT, 'Cross-tenant announcement reference forbidden on announcement_reactions')
          WHEN COALESCE((SELECT tenant_id FROM users WHERE id = NEW.user_id), -1) != NEW.tenant_id
            THEN RAISE(ABORT, 'Cross-tenant user reference forbidden on announcement_reactions')
+       END;
+     END`,
+    `CREATE TRIGGER IF NOT EXISTS trg_external_garages_tenant_match_insert
+     BEFORE INSERT ON external_garages
+     FOR EACH ROW
+     BEGIN
+       SELECT CASE
+         WHEN NEW.created_by IS NOT NULL
+           AND COALESCE((SELECT tenant_id FROM users WHERE id = NEW.created_by), -1) != NEW.tenant_id
+           THEN RAISE(ABORT, 'Cross-tenant creator reference forbidden on external_garages')
+       END;
+     END`,
+    `CREATE TRIGGER IF NOT EXISTS trg_parts_inventory_tenant_match_insert
+     BEFORE INSERT ON parts_inventory
+     FOR EACH ROW
+     BEGIN
+       SELECT CASE
+         WHEN NEW.vehicle_id IS NOT NULL
+           AND COALESCE((SELECT tenant_id FROM vehicles WHERE id = NEW.vehicle_id), -1) != NEW.tenant_id
+           THEN RAISE(ABORT, 'Cross-tenant vehicle reference forbidden on parts_inventory')
+         WHEN NEW.source_request_id IS NOT NULL
+           AND COALESCE((SELECT tenant_id FROM parts_purchase_requests WHERE id = NEW.source_request_id), -1) != NEW.tenant_id
+           THEN RAISE(ABORT, 'Cross-tenant purchase request reference forbidden on parts_inventory')
+         WHEN NEW.created_by IS NOT NULL
+           AND COALESCE((SELECT tenant_id FROM users WHERE id = NEW.created_by), -1) != NEW.tenant_id
+           THEN RAISE(ABORT, 'Cross-tenant creator reference forbidden on parts_inventory')
+       END;
+     END`,
+    `CREATE TRIGGER IF NOT EXISTS trg_vpt_tenant_match_insert
+     BEFORE INSERT ON vehicle_parts_tracking
+     FOR EACH ROW
+     BEGIN
+       SELECT CASE
+         WHEN COALESCE((SELECT tenant_id FROM vehicles WHERE id = NEW.vehicle_id), -1) != NEW.tenant_id
+           THEN RAISE(ABORT, 'Cross-tenant vehicle reference forbidden on vehicle_parts_tracking')
+         WHEN NEW.part_id IS NOT NULL
+           AND COALESCE((SELECT tenant_id FROM parts_inventory WHERE id = NEW.part_id), -1) != NEW.tenant_id
+           THEN RAISE(ABORT, 'Cross-tenant part reference forbidden on vehicle_parts_tracking')
+         WHEN NEW.created_by IS NOT NULL
+           AND COALESCE((SELECT tenant_id FROM users WHERE id = NEW.created_by), -1) != NEW.tenant_id
+           THEN RAISE(ABORT, 'Cross-tenant creator reference forbidden on vehicle_parts_tracking')
        END;
      END`,
   ];

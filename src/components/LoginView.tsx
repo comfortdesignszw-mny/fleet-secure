@@ -200,7 +200,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
 
         {mode === 'login' ? (
           <>
-            <h1 className="font-display text-2xl font-bold text-blue-950 text-balance">
+            <h1 className="page-heading-fluid font-bold text-blue-950 text-balance">
               {en.auth.signInTitle}
             </h1>
             <p className="mt-2 text-base text-slate-600 leading-relaxed">{en.auth.signInHint}</p>
@@ -353,7 +353,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
           </>
         ) : (
           <>
-            <h1 className="font-display text-2xl font-bold text-blue-950 text-balance">
+            <h1 className="page-heading-fluid font-bold text-blue-950 text-balance">
               Create Company Admin Account
             </h1>
             <p className="mt-1.5 text-sm sm:text-base text-slate-600 leading-relaxed">

@@ -166,7 +166,7 @@ export const AuditLogView: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h1 className="font-display text-2xl font-bold text-blue-950">{en.audit.title}</h1>
+          <h1 className="page-heading-fluid font-bold text-blue-950">{en.audit.title}</h1>
           <p className="mt-1 text-base text-slate-600 max-w-2xl">{en.audit.subtitle}</p>
         </div>
         <button

@@ -1116,7 +1116,7 @@ export default function App() {
                     <KeyRound className="h-5 w-5" aria-hidden="true" />
                   </div>
                   <div>
-                    <h1 className="font-display text-xl font-bold text-blue-950">
+                    <h1 className="page-heading-fluid font-bold text-blue-950">
                       Set Your Personal PIN First
                     </h1>
                     <p className="mt-1 text-sm text-slate-600">
@@ -1146,6 +1146,7 @@ export default function App() {
           {!user.must_change_pin && section === 'vehicles' && (
             <VehiclesView
               userRole={user.role}
+              userBranch={user.branch ?? null}
               initialVehicleId={selectedVehicleId}
               onOpenTrip={(tid) => navigateTo('trips', tid)}
               onOpenChecklist={openChecklistFromRecord}

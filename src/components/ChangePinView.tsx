@@ -86,7 +86,7 @@ export const ChangePinView: React.FC<ChangePinViewProps> = ({
         )}
       </div>
 
-      <h1 className="mt-4 font-display text-2xl font-bold text-blue-950">
+      <h1 className="mt-4 page-heading-fluid font-bold text-blue-950">
         {forced ? en.auth.mustChangeTitle : 'Change your PIN or Password'}
       </h1>
       <p className="mt-2 text-base text-slate-600">

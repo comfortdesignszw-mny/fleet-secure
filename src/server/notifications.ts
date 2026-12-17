@@ -1092,6 +1092,122 @@ export async function checkAndNotifyVehicleServiceDues(
 }
 
 /**
+ * Checks active Vehicle Parts Tracking records and sends an automatic HIGH-priority
+ * warning alert strictly to Admins (`roles: ['ADMIN']`) once the vehicle reaches or exceeds
+ * the tracked part's replacement odometer (`due_odometer_km`).
+ */
+export async function checkAndNotifyPartsTrackingDues(
+  db: D1DatabaseLike,
+  options?: DispatchOptions
+): Promise<{ checked: number; newlyNotified: number }> {
+  try {
+    const tenantIds = await resolveTargetTenantIds(db, options?.tenantId);
+    let totalChecked = 0;
+    let totalNotified = 0;
+
+    for (const tenantId of tenantIds) {
+      const { results: dueParts } = await db
+        .prepare(
+          `SELECT
+             pt.id, pt.vehicle_id, pt.part_name, pt.installed_date,
+             pt.installed_odometer_km, pt.service_interval_km, pt.due_odometer_km,
+             v.reg_number, v.make_model, v.last_known_mileage
+           FROM vehicle_parts_tracking pt
+           JOIN vehicles v ON v.id = pt.vehicle_id AND v.tenant_id = pt.tenant_id
+           WHERE pt.tenant_id = ?
+             AND pt.status = 'ACTIVE'
+             AND pt.notified_due_at IS NULL
+             AND v.active = 1
+             AND v.defleeted = 0`
+        )
+        .bind(tenantId)
+        .all<{
+          id: number;
+          vehicle_id: number;
+          part_name: string;
+          installed_date: string;
+          installed_odometer_km: number;
+          service_interval_km: number;
+          due_odometer_km: number;
+          reg_number: string;
+          make_model: string;
+          last_known_mileage: number;
+        }>();
+
+      totalChecked += dueParts.length;
+      const nowIso = new Date().toISOString();
+
+      for (const item of dueParts) {
+        const currentKm = Number(item.last_known_mileage ?? 0);
+        const dueKm = Number(item.due_odometer_km ?? 0);
+        if (currentKm < dueKm) continue;
+
+        const travelledKm = Math.max(0, currentKm - Number(item.installed_odometer_km ?? 0));
+        const overdueKm = Math.max(0, currentKm - dueKm);
+
+        const updateRes = await db
+          .prepare(
+            `UPDATE vehicle_parts_tracking
+             SET notified_due_at = ?
+             WHERE id = ? AND tenant_id = ? AND notified_due_at IS NULL`
+          )
+          .bind(nowIso, item.id, tenantId)
+          .run();
+
+        if ((updateRes.meta?.changes ?? 0) === 0) continue;
+
+        const overdueDetail =
+          overdueKm > 0
+            ? `${overdueKm.toLocaleString()} km past target`
+            : 'target mileage reached';
+
+        await notifyManagersInApp(
+          db,
+          {
+            eventType: 'PART_REPLACEMENT_DUE',
+            priority: 'HIGH',
+            title: `Part Change Required: ${item.part_name} (${item.reg_number})`,
+            body: `${item.reg_number} (${item.make_model}) has travelled ${travelledKm.toLocaleString()} km on "${item.part_name}" (interval ${Number(item.service_interval_km).toLocaleString()} km, fitted at ${Number(item.installed_odometer_km).toLocaleString()} km, current ${currentKm.toLocaleString()} km — ${overdueDetail}). Part change required now.`,
+          },
+          {
+            ...options,
+            tenantId,
+            roles: ['ADMIN'],
+          }
+        );
+
+        await recordAudit(db, {
+          tenantId,
+          userId: null,
+          username: 'system',
+          userRole: 'SYSTEM',
+          action: 'PART_REPLACEMENT_DUE_DETECTED',
+          entity: 'vehicle_parts_tracking',
+          entityId: item.id,
+          newValue: {
+            vehicle_id: item.vehicle_id,
+            reg_number: item.reg_number,
+            part_name: item.part_name,
+            installed_odometer_km: item.installed_odometer_km,
+            service_interval_km: item.service_interval_km,
+            due_odometer_km: dueKm,
+            current_mileage_km: currentKm,
+            travelled_km: travelledKm,
+          },
+        });
+
+        totalNotified++;
+      }
+    }
+
+    return { checked: totalChecked, newlyNotified: totalNotified };
+  } catch (err) {
+    console.error('Parts tracking due check error:', err);
+    return { checked: 0, newlyNotified: 0 };
+  }
+}
+
+/**
  * Automatically deletes stored dashboard odometer/fuel photos older than `retentionDays` (default 90 days)
  * to free database storage while preserving all numeric odometer/fuel readings and trip/subhire records.
  */
@@ -1244,6 +1360,13 @@ export function registerNotificationRoutes(
           tenantId,
         });
       }
+      if (user.role === 'ADMIN') {
+        await checkAndNotifyPartsTrackingDues(c.env.DB, {
+          env: c.env,
+          waitUntil,
+          tenantId,
+        });
+      }
 
       const counts = await c.env.DB.prepare(
         `SELECT
@@ -1299,6 +1422,13 @@ export function registerNotificationRoutes(
       }
       if (user.role === 'ADMIN' || user.role === 'FLEET_MANAGER') {
         await checkAndNotifyVehicleServiceDues(c.env.DB, {
+          env: c.env,
+          waitUntil,
+          tenantId,
+        });
+      }
+      if (user.role === 'ADMIN') {
+        await checkAndNotifyPartsTrackingDues(c.env.DB, {
           env: c.env,
           waitUntil,
           tenantId,
@@ -1442,6 +1572,14 @@ export function registerNotificationRoutes(
       const serviceResult =
         user.role === 'FLEET_MANAGER' || user.role === 'ADMIN'
           ? await checkAndNotifyVehicleServiceDues(c.env.DB, {
+              env: c.env,
+              waitUntil,
+              tenantId,
+            })
+          : { checked: 0, newlyNotified: 0 };
+      const partsTrackingResult =
+        user.role === 'ADMIN'
+          ? await checkAndNotifyPartsTrackingDues(c.env.DB, {
               env: c.env,
               waitUntil,
               tenantId,

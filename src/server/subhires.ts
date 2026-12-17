@@ -22,7 +22,11 @@ import {
 } from '../shared/types';
 import { recordAudit } from './audit';
 import { mapVehicleRow, type RouteAuthDeps } from './directories';
-import { checkAndNotifyVehicleServiceDues, notifyManagersInApp } from './notifications';
+import {
+  checkAndNotifyPartsTrackingDues,
+  checkAndNotifyVehicleServiceDues,
+  notifyManagersInApp,
+} from './notifications';
 import type { AppEnv } from './types';
 
 const VALID_FUEL_TYPES: readonly VehicleFuelType[] = ['diesel', 'petrol', 'ev'];
@@ -451,9 +455,10 @@ export function registerSubhireRoutes(
       const vIns = await c.env.DB.prepare(
         `INSERT INTO vehicles (
            tenant_id, reg_number, vehicle_type, vehicle_class, make_model, colour, fuel_type,
-           condition, last_known_mileage, last_fuel_level, next_service_due_km, next_service_mileage, active
+           condition, last_known_mileage, last_fuel_level, next_service_due_km, next_service_mileage,
+           ownership_type, active
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SUBHIRED', ?)`
       )
         .bind(
           tenantId,
@@ -601,6 +606,7 @@ export function registerSubhireRoutes(
     ) {
       await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env, tenantId });
     }
+    await checkAndNotifyPartsTrackingDues(c.env.DB, { env: c.env, tenantId });
 
     return c.json({ receipt, vehicle: mappedVehicle }, 201);
   });

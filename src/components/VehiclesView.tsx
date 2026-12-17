@@ -2,12 +2,15 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Building2,
   Car,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
   Edit3,
+  Globe2,
+  MapPin,
   Plus,
   Search,
   Trash2,
@@ -35,17 +38,21 @@ import {
   VEHICLE_FUEL_TYPES,
   VEHICLE_TYPES,
   VEHICLE_TYPE_TO_CLASS,
+  compareVehiclesByDefaultOrder,
   formatHarareTime,
   type AuditLogEntry,
   type DerivedStatus,
   type Role,
   type Vehicle,
   type VehicleCondition,
+  type VehicleDirectoryStatsResponse,
   type VehicleFuelType,
+  type VehicleOwnershipType,
 } from '../shared/types';
 
 interface VehiclesViewProps {
   userRole: Role;
+  userBranch?: string | null;
   initialVehicleId?: number | null;
   onOpenTrip?: (tripId: number) => void;
   onOpenChecklist?: (checklistId: number) => void;
@@ -114,7 +121,9 @@ function canSupervisorPickCondition(
 function readInitialVehiclesState(): { items: Vehicle[]; total: number; hydrated: boolean } {
   const cachedV2 = readCachedEntry<CachedVehiclesPayload>(CACHE_KEYS.vehiclesAll);
   if (cachedV2) {
-    const active = cachedV2.data.items.filter((v) => v.active);
+    const active = [...cachedV2.data.items.filter((v) => v.active)].sort(
+      compareVehiclesByDefaultOrder
+    );
     return {
       items: active.slice(0, 25),
       total: active.length,
@@ -124,7 +133,7 @@ function readInitialVehiclesState(): { items: Vehicle[]; total: number; hydrated
   try {
     const legacy = localStorage.getItem(getScopedStorageKey('cache_vehicles'));
     if (legacy) {
-      const parsed = JSON.parse(legacy) as Vehicle[];
+      const parsed = [...(JSON.parse(legacy) as Vehicle[])].sort(compareVehiclesByDefaultOrder);
       return {
         items: parsed.slice(0, 25),
         total: parsed.length,
@@ -137,8 +146,89 @@ function readInitialVehiclesState(): { items: Vehicle[]; total: number; hydrated
   return { items: [], total: 0, hydrated: false };
 }
 
+function buildOfflineVehicleStats(
+  rawList: Vehicle[],
+  selectedBranchInput: string
+): VehicleDirectoryStatsResponse {
+  const activeOrTracked = rawList;
+  const branchNamesSet = new Set<string>();
+  for (const v of activeOrTracked) {
+    const b = (v.branch || '').trim();
+    if (b) branchNamesSet.add(b);
+  }
+  const branches = Array.from(branchNamesSet).sort((a, b) => a.localeCompare(b));
+  const selectedBranch = selectedBranchInput || branches[0] || '__UNASSIGNED__';
+
+  const summarize = (list: Vehicle[], branchLabel: string) => {
+    const subhired = list.filter((v) => v.ownership_type === 'SUBHIRED').length;
+    return {
+      branch: branchLabel,
+      total_vehicles: list.length,
+      available_now: list.filter(
+        (v) =>
+          v.active &&
+          !v.defleeted &&
+          v.derived_status === 'Available' &&
+          !v.in_garage &&
+          v.condition !== 'Accident' &&
+          v.condition !== 'Grounded'
+      ).length,
+      out_on_hire: list.filter((v) => v.derived_status === 'Out on Hire').length,
+      out_on_errands: list.filter((v) => v.derived_status === 'Out on Errand').length,
+      in_garages: list.filter((v) => Boolean(v.in_garage)).length,
+      accident_involved: list.filter((v) => v.condition === 'Accident').length,
+      defleeted: list.filter((v) => Boolean(v.defleeted) || !v.active).length,
+      subhired_count: subhired,
+      company_owned_count: list.length - subhired,
+    };
+  };
+
+  const branchScoped = activeOrTracked.filter((v) => {
+    const b = (v.branch || '').trim();
+    return selectedBranch === '__UNASSIGNED__'
+      ? b === ''
+      : b.toLowerCase() === selectedBranch.toLowerCase();
+  });
+
+  const perBranchGroups = new Map<string, Vehicle[]>();
+  for (const v of activeOrTracked) {
+    const b = (v.branch || '').trim() || 'Unassigned';
+    const arr = perBranchGroups.get(b) ?? [];
+    arr.push(v);
+    perBranchGroups.set(b, arr);
+  }
+  const by_branch = Array.from(perBranchGroups.entries())
+    .map(([b, list]) => summarize(list, b))
+    .sort((a, b) => a.branch.localeCompare(b.branch));
+
+  const globalBase = summarize(activeOrTracked, 'ALL');
+
+  return {
+    user_branch: selectedBranchInput || '',
+    selected_branch: selectedBranch === '__UNASSIGNED__' ? 'Unassigned' : selectedBranch,
+    branches,
+    branch_view: summarize(
+      branchScoped,
+      selectedBranch === '__UNASSIGNED__' ? 'Unassigned' : selectedBranch
+    ),
+    global_view: {
+      total_vehicles: globalBase.total_vehicles,
+      available_now: globalBase.available_now,
+      out_on_hire: globalBase.out_on_hire,
+      out_on_errands: globalBase.out_on_errands,
+      in_garages: globalBase.in_garages,
+      accident_involved: globalBase.accident_involved,
+      defleeted: globalBase.defleeted,
+      subhired_count: globalBase.subhired_count,
+      company_owned_count: globalBase.company_owned_count,
+      by_branch,
+    },
+  };
+}
+
 export const VehiclesView: React.FC<VehiclesViewProps> = ({
   userRole,
+  userBranch = null,
   initialVehicleId = null,
   onOpenTrip,
   onOpenChecklist,
@@ -148,6 +238,7 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
     userRole === 'SUPERVISOR' || userRole === 'FLEET_MANAGER' || userRole === 'ADMIN';
   const canAuthorizeGrounded = userRole === 'FLEET_MANAGER' || userRole === 'ADMIN';
   const canMaintain = userRole === 'FLEET_MANAGER' || userRole === 'ADMIN';
+  const effectiveUserBranch = userBranch ?? null;
   const [initialCache] = useState(() => readInitialVehiclesState());
 
   const [items, setItems] = useState<Vehicle[]>(() => initialCache.items);
@@ -160,7 +251,17 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
   const [statusFilter, setStatusFilter] = useState('');
   const [conditionFilter, setConditionFilter] = useState('');
   const [classFilter, setClassFilter] = useState('');
+  const [typeFilter, setTypeFilter] = useState('');
+  const [branchFilter, setBranchFilter] = useState('');
+  const [ownershipFilter, setOwnershipFilter] = useState<VehicleOwnershipType | ''>('');
   const [includeInactive, setIncludeInactive] = useState(false);
+
+  const [knownBranches, setKnownBranches] = useState<string[]>([]);
+  const [stats, setStats] = useState<VehicleDirectoryStatsResponse | null>(null);
+  const [statsBranchSelection, setStatsBranchSelection] = useState<string>(
+    effectiveUserBranch || ''
+  );
+  const [statsScope, setStatsScope] = useState<'branch' | 'global'>('branch');
 
   const [loading, setLoading] = useState(() => !initialCache.hydrated);
   const [error, setError] = useState<string | null>(null);
@@ -202,6 +303,9 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
   const [formMakeModel, setFormMakeModel] = useState('');
   const [formColour, setFormColour] = useState('');
   const [formFuelType, setFormFuelType] = useState<VehicleFuelType>('diesel');
+  const [formBranch, setFormBranch] = useState('');
+  const [formOwnership, setFormOwnership] = useState<VehicleOwnershipType>('COMPANY');
+  const [formDefleeted, setFormDefleeted] = useState(false);
   const [formCondition, setFormCondition] = useState<VehicleCondition>('Good');
   const [formMileage, setFormMileage] = useState('0');
   const [formNextServiceDueKm, setFormNextServiceDueKm] = useState('');
@@ -214,27 +318,84 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
   const applyOfflineVehicleFilters = useCallback(
     (rawList: Vehicle[]): { paged: Vehicle[]; total: number } => {
       const q = query.trim().toLowerCase();
-      const filtered = rawList.filter((v) => {
-        if (!includeInactive && !v.active) return false;
-        if (statusFilter && v.derived_status !== statusFilter) return false;
-        if (conditionFilter && v.condition !== conditionFilter) return false;
-        if (classFilter && v.vehicle_class !== classFilter) return false;
-        if (q) {
-          const hay = [v.reg_number, v.make_model, v.vehicle_type, v.vehicle_class]
-            .join(' ')
-            .toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
+      const filtered = [...rawList]
+        .filter((v) => {
+          if (!includeInactive && !v.active) return false;
+          if (statusFilter && v.derived_status !== statusFilter) return false;
+          if (conditionFilter && v.condition !== conditionFilter) return false;
+          if (classFilter && v.vehicle_class !== classFilter) return false;
+          if (typeFilter) {
+            const vtLower = v.vehicle_type.trim().toLowerCase();
+            if (typeFilter.toLowerCase() === 'kombi/mini buses') {
+              if (!['kombi', 'mini-bus', 'mini bus', 'quantum', 'van'].includes(vtLower)) {
+                return false;
+              }
+            } else if (vtLower !== typeFilter.toLowerCase()) {
+              return false;
+            }
+          }
+          if (branchFilter) {
+            const b = (v.branch || '').trim();
+            if (branchFilter === '__UNASSIGNED__') {
+              if (b !== '') return false;
+            } else if (b.toLowerCase() !== branchFilter.toLowerCase()) {
+              return false;
+            }
+          }
+          if (ownershipFilter && (v.ownership_type ?? 'COMPANY') !== ownershipFilter) {
+            return false;
+          }
+          if (q) {
+            const hay = [
+              v.reg_number,
+              v.make_model,
+              v.vehicle_type,
+              v.vehicle_class,
+              v.branch || '',
+            ]
+              .join(' ')
+              .toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        })
+        .sort(compareVehiclesByDefaultOrder);
       const offset = (page - 1) * limit;
       return {
         paged: filtered.slice(offset, offset + limit),
         total: filtered.length,
       };
     },
-    [query, statusFilter, conditionFilter, classFilter, includeInactive, page]
+    [
+      query,
+      statusFilter,
+      conditionFilter,
+      classFilter,
+      typeFilter,
+      branchFilter,
+      ownershipFilter,
+      includeInactive,
+      page,
+    ]
   );
+
+  const fetchVehicleStats = useCallback(async () => {
+    try {
+      const res = await api.getVehicleStats(statsBranchSelection || undefined);
+      setStats(res);
+      setKnownBranches(res.branches);
+    } catch {
+      const cachedV2 = readCachedEntry<CachedVehiclesPayload>(CACHE_KEYS.vehiclesAll);
+      if (cachedV2?.data.items) {
+        const offlineStats = buildOfflineVehicleStats(
+          cachedV2.data.items,
+          statsBranchSelection || effectiveUserBranch || ''
+        );
+        setStats(offlineStats);
+        setKnownBranches(offlineStats.branches);
+      }
+    }
+  }, [statsBranchSelection, effectiveUserBranch]);
 
   const fetchVehicles = useCallback(async () => {
     const cachedV2 = readCachedEntry<CachedVehiclesPayload>(CACHE_KEYS.vehiclesAll);
@@ -248,6 +409,9 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
         status: statusFilter,
         condition: conditionFilter,
         vehicle_class: classFilter,
+        vehicle_type: typeFilter,
+        branch: branchFilter,
+        ownership_type: ownershipFilter,
         includeInactive,
         page,
         limit,
@@ -255,7 +419,16 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
       setItems(res.items);
       setTotal(res.total);
 
-      if (!query && !statusFilter && !conditionFilter && !classFilter && page === 1) {
+      if (
+        !query &&
+        !statusFilter &&
+        !conditionFilter &&
+        !classFilter &&
+        !typeFilter &&
+        !branchFilter &&
+        !ownershipFilter &&
+        page === 1
+      ) {
         const existingInactive =
           !includeInactive && cachedV2
             ? cachedV2.data.items.filter((v) => !v.active)
@@ -303,6 +476,9 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
     statusFilter,
     conditionFilter,
     classFilter,
+    typeFilter,
+    branchFilter,
+    ownershipFilter,
     includeInactive,
     page,
     applyOfflineVehicleFilters,
@@ -366,8 +542,13 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
   }, [fetchVehicles]);
 
   useEffect(() => {
+    fetchVehicleStats();
+  }, [fetchVehicleStats]);
+
+  useEffect(() => {
     const refreshOnReconnect = () => {
       void fetchVehicles();
+      void fetchVehicleStats();
       if (selectedId !== null && selectedId > 0) {
         void loadVehicleDetail(selectedId);
       }
@@ -378,7 +559,7 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
       window.removeEventListener(OFFLINE_SYNCED_EVENT, refreshOnReconnect);
       window.removeEventListener(ONLINE_RECONNECTED_EVENT, refreshOnReconnect);
     };
-  }, [fetchVehicles, loadVehicleDetail, selectedId]);
+  }, [fetchVehicles, fetchVehicleStats, loadVehicleDetail, selectedId]);
 
   useEffect(() => {
     if (initialVehicleId) {
@@ -393,6 +574,9 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
     setFormMakeModel('');
     setFormColour('');
     setFormFuelType('diesel');
+    setFormBranch(effectiveUserBranch || '');
+    setFormOwnership('COMPANY');
+    setFormDefleeted(false);
     setFormCondition('Good');
     setFormMileage('0');
     setFormNextServiceDueKm('');
@@ -408,6 +592,9 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
     setFormMakeModel(v.make_model);
     setFormColour(v.colour ?? '');
     setFormFuelType(v.fuel_type ?? 'diesel');
+    setFormBranch(v.branch ?? '');
+    setFormOwnership(v.ownership_type ?? 'COMPANY');
+    setFormDefleeted(Boolean(v.defleeted));
     setFormCondition(v.condition);
     setFormMileage(String(v.last_known_mileage));
     setFormNextServiceDueKm(
@@ -447,6 +634,9 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
           make_model: formMakeModel.trim(),
           colour: formColour.trim() || null,
           fuel_type: formFuelType,
+          branch: formBranch.trim() || null,
+          ownership_type: formOwnership,
+          defleeted: formDefleeted,
           condition: formCondition,
           last_known_mileage: mileageNum,
           ...(canMaintain ? { next_service_due_km: nextDueVal } : {}),
@@ -457,7 +647,7 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
         if (selectedId === res.vehicle.id) {
           await loadVehicleDetail(res.vehicle.id);
         }
-        await fetchVehicles();
+        await Promise.all([fetchVehicles(), fetchVehicleStats()]);
       } else {
         const payload = {
           reg_number: formReg.trim().toUpperCase().replace(/\s+/g, ' '),
@@ -465,6 +655,9 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
           make_model: formMakeModel.trim(),
           colour: formColour.trim() || null,
           fuel_type: formFuelType,
+          branch: formBranch.trim() || null,
+          ownership_type: formOwnership,
+          defleeted: formDefleeted,
           condition: formCondition,
           last_known_mileage: mileageNum,
           ...(canMaintain && nextDueVal !== null ? { next_service_due_km: nextDueVal } : {}),
@@ -473,7 +666,7 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
           const res = await api.createVehicle(payload);
           setShowForm(false);
           setNotice(`Added ${res.vehicle.reg_number} (${res.vehicle.make_model}) to the fleet.`);
-          await fetchVehicles();
+          await Promise.all([fetchVehicles(), fetchVehicleStats()]);
         } catch (err) {
           if (isLikelyNetworkError(err)) {
             enqueueOfflineEntry({
@@ -487,20 +680,27 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
               vehicle_type: payload.vehicle_type,
               vehicle_class: VEHICLE_TYPE_TO_CLASS[payload.vehicle_type] ?? 'ECONOMY',
               make_model: payload.make_model,
+              colour: payload.colour,
+              fuel_type: payload.fuel_type,
+              branch: payload.branch ?? '',
+              ownership_type: payload.ownership_type,
+              defleeted: Boolean(payload.defleeted),
               condition: payload.condition,
               last_known_mileage: payload.last_known_mileage,
-              active: true,
+              active: !payload.defleeted,
               created_at: new Date().toISOString(),
               derived_status: 'Available',
               open_trip_id: null,
             };
             const cachedV2 = readCachedEntry<CachedVehiclesPayload>(CACHE_KEYS.vehiclesAll);
-            const nextCachedList = [optimisticVehicle, ...(cachedV2?.data.items ?? items)];
+            const nextCachedList = [optimisticVehicle, ...(cachedV2?.data.items ?? items)].sort(
+              compareVehiclesByDefaultOrder
+            );
             writeCachedEntry<CachedVehiclesPayload>(CACHE_KEYS.vehiclesAll, {
               items: nextCachedList,
               total: nextCachedList.length,
             });
-            const nextList = [optimisticVehicle, ...items];
+            const nextList = [optimisticVehicle, ...items].sort(compareVehiclesByDefaultOrder);
             setItems(nextList);
             setTotal(nextList.length);
             try {
@@ -689,23 +889,36 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
                 <div>
                   <div className="text-sm font-medium text-cyan-700">
                     {detailVehicle.vehicle_type} · {detailVehicle.vehicle_class}
+                    {detailVehicle.branch ? ` · ${detailVehicle.branch}` : ''}
+                    {detailVehicle.ownership_type === 'SUBHIRED' ? ' · Subhired' : ' · Company Owned'}
                     {detailVehicle.colour ? ` · ${detailVehicle.colour}` : ''}
                     {detailVehicle.fuel_type ? ` · ${detailVehicle.fuel_type.toUpperCase()}` : ''}
-                    {!detailVehicle.active && ' · Inactive'}
+                    {detailVehicle.defleeted ? ' · Defleeted' : !detailVehicle.active ? ' · Inactive' : ''}
                   </div>
-                  <h1 className="mt-1 font-display text-2xl font-bold text-blue-950">
+                  <h1 className="mt-1 page-heading-fluid font-bold text-blue-950">
                     {detailVehicle.reg_number} — {detailVehicle.make_model}
                   </h1>
                 </div>
                 <div className="flex flex-col sm:items-end gap-1">
                   <StatusIndicator status={detailVehicle.derived_status} />
+                  {detailVehicle.in_garage && (
+                    <span className="text-xs font-semibold text-amber-800">
+                      Currently In Garage
+                    </span>
+                  )}
                   <div className="text-sm font-mono tabular-nums text-slate-600">
                     Odometer: {detailVehicle.last_known_mileage.toLocaleString()} km
                   </div>
                 </div>
               </div>
 
-              <div className="mt-6 grid grid-cols-1 gap-4 border-t border-blue-100 pt-5 sm:grid-cols-4">
+              <div className="mt-6 grid grid-cols-1 gap-4 border-t border-blue-100 pt-5 sm:grid-cols-5">
+                <div>
+                  <div className="text-xs font-medium text-slate-500">Branch / Location</div>
+                  <div className="mt-1 text-base font-semibold text-blue-950">
+                    {detailVehicle.branch || 'Unassigned'}
+                  </div>
+                </div>
                 <div>
                   <div className="text-xs font-medium text-slate-500">Current Condition</div>
                   <div className="mt-1">
@@ -916,9 +1129,9 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="font-display text-2xl font-bold text-blue-950">Vehicles (Fleet Directory)</h1>
+          <h1 className="page-heading-fluid font-bold text-blue-950">Vehicles (Fleet Directory)</h1>
           <p className="mt-1 text-base text-slate-600">
-            View fleet availability, condition, and odometer readings. Tap any vehicle for full history.
+            Arranged by type from Hatchbacks &amp; Sedans to SUVs, Cabs, Kombis, Buses &amp; Trucks. Tap any vehicle for full history.
           </p>
         </div>
 
@@ -971,7 +1184,7 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
               type="search"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search registration, make, or model..."
+              placeholder="Search registration, make, model, or branch..."
               className="cyan-glow-input block w-full min-h-[48px] rounded-xl border border-blue-200 pl-11 pr-4 text-base text-blue-950 placeholder:text-slate-400"
             />
           </div>
@@ -983,7 +1196,57 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-4 items-center">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 items-center">
+          <select
+            aria-label="Filter by vehicle type"
+            value={typeFilter}
+            onChange={(e) => {
+              setTypeFilter(e.target.value);
+              setPage(1);
+            }}
+            className="cyan-glow-input min-h-[44px] rounded-xl border border-blue-200 bg-white px-3 text-sm text-blue-950"
+          >
+            <option value="">All vehicle types</option>
+            <option value="Kombi/Mini Buses">Kombi / Mini Buses</option>
+            {VEHICLE_TYPES.map((vt) => (
+              <option key={vt} value={vt}>
+                {vt}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by branch or location"
+            value={branchFilter}
+            onChange={(e) => {
+              setBranchFilter(e.target.value);
+              setPage(1);
+            }}
+            className="cyan-glow-input min-h-[44px] rounded-xl border border-blue-200 bg-white px-3 text-sm text-blue-950"
+          >
+            <option value="">All branches / locations</option>
+            {knownBranches.map((b) => (
+              <option key={b} value={b}>
+                {b}
+              </option>
+            ))}
+            <option value="__UNASSIGNED__">Unassigned Branch</option>
+          </select>
+
+          <select
+            aria-label="Filter by ownership"
+            value={ownershipFilter}
+            onChange={(e) => {
+              setOwnershipFilter(e.target.value as VehicleOwnershipType | '');
+              setPage(1);
+            }}
+            className="cyan-glow-input min-h-[44px] rounded-xl border border-blue-200 bg-white px-3 text-sm text-blue-950"
+          >
+            <option value="">All ownership</option>
+            <option value="COMPANY">Company Owned Vehicles</option>
+            <option value="SUBHIRED">Subhired Vehicles (3rd Party)</option>
+          </select>
+
           <select
             aria-label="Filter by availability"
             value={statusFilter}
@@ -1041,7 +1304,7 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
                 }}
                 className="h-5 w-5 rounded border-blue-300 text-cyan-600 accent-cyan-600"
               />
-              <span>Show disabled vehicles</span>
+              <span>Show defleeted / disabled</span>
             </label>
           )}
         </div>
@@ -1074,7 +1337,8 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
                   <tr className="border-b border-blue-100 bg-blue-50/60 text-xs font-semibold text-blue-900">
                     <th className="py-3 px-4">Registration</th>
                     <th className="py-3 px-4">Make & Model</th>
-                    <th className="py-3 px-4">Type & Class</th>
+                    <th className="py-3 px-4">Type & Ownership</th>
+                    <th className="py-3 px-4">Branch</th>
                     <th className="py-3 px-4">Condition</th>
                     <th className="py-3 px-4">Status</th>
                     <th className="py-3 px-4 text-right">Mileage</th>
@@ -1090,19 +1354,41 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
                     >
                       <td className="py-3.5 px-4 font-mono font-semibold text-blue-950">
                         {v.reg_number}
-                        {!v.active && (
+                        {v.defleeted ? (
+                          <span className="ml-2 text-xs font-sans text-red-700">(Defleeted)</span>
+                        ) : !v.active ? (
                           <span className="ml-2 text-xs font-sans text-red-700">(Disabled)</span>
-                        )}
+                        ) : null}
                       </td>
                       <td className="py-3.5 px-4 font-medium text-blue-950">{v.make_model}</td>
                       <td className="py-3.5 px-4 text-slate-600">
-                        {v.vehicle_type} · {v.vehicle_class}
+                        <div>
+                          {v.vehicle_type} · {v.vehicle_class}
+                        </div>
+                        <div className="text-xs font-medium text-slate-500">
+                          {v.ownership_type === 'SUBHIRED' ? 'Subhired (3rd Party)' : 'Company Owned'}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-sm text-blue-900">
+                        {v.branch ? (
+                          <span className="inline-flex items-center gap-1 font-medium">
+                            <MapPin className="h-3.5 w-3.5 text-cyan-600 shrink-0" aria-hidden="true" />
+                            <span>{v.branch}</span>
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-400">Unassigned</span>
+                        )}
                       </td>
                       <td className="py-3.5 px-4">
                         <ConditionText condition={v.condition} />
                       </td>
                       <td className="py-3.5 px-4">
-                        <StatusIndicator status={v.derived_status} />
+                        <div className="space-y-0.5">
+                          <StatusIndicator status={v.derived_status} />
+                          {v.in_garage && (
+                            <div className="text-xs font-semibold text-amber-800">In Garage</div>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums text-blue-950">
                         {v.last_known_mileage.toLocaleString()} km
@@ -1153,21 +1439,40 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
                     <div>
                       <div className="font-mono text-base font-bold text-blue-950">
                         {v.reg_number}
-                        {!v.active && (
+                        {v.defleeted ? (
+                          <span className="ml-2 font-sans text-xs font-medium text-red-700">
+                            Defleeted
+                          </span>
+                        ) : !v.active ? (
                           <span className="ml-2 font-sans text-xs font-medium text-red-700">
                             Disabled
                           </span>
-                        )}
+                        ) : null}
                       </div>
                       <div className="text-base font-medium text-blue-900">{v.make_model}</div>
                     </div>
-                    <StatusIndicator status={v.derived_status} />
+                    <div className="text-right">
+                      <StatusIndicator status={v.derived_status} />
+                      {v.in_garage && (
+                        <div className="text-xs font-semibold text-amber-800">In Garage</div>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
                     <span>
                       {v.vehicle_type} · {v.vehicle_class}
                     </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {v.ownership_type === 'SUBHIRED' ? 'Subhired' : 'Company Owned'}
+                    </span>
+                    {v.branch && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-medium text-blue-900">{v.branch}</span>
+                      </>
+                    )}
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums text-cyan-800 font-medium">
                       {v.last_known_mileage.toLocaleString()} km
@@ -1241,6 +1546,252 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Vehicle Database Statistics (Branch View + Global Workspace View) */}
+      {stats && (
+        <section
+          aria-label="Vehicle Database Statistics"
+          className="rounded-2xl border border-blue-200/80 bg-white p-5 sm:p-6 shadow-xs space-y-5"
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="font-display text-lg font-bold text-blue-950">
+                Vehicle Database Statistics
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                {stats.user_branch
+                  ? `Your assigned branch: ${stats.user_branch}. Switch to Global Workspace View to inspect the whole organization fleet.`
+                  : 'Inspect branch-level counts or switch to Global Workspace View for the whole company fleet.'}
+              </p>
+            </div>
+
+            <div className="inline-flex rounded-xl border border-blue-200/80 bg-blue-50/70 p-1 self-start">
+              <button
+                type="button"
+                onClick={() => setStatsScope('branch')}
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-all whitespace-nowrap ${
+                  statsScope === 'branch'
+                    ? 'cyan-glow-active'
+                    : 'text-blue-900/75 hover:bg-white/70 hover:text-blue-950'
+                }`}
+              >
+                <Building2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Branch View</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatsScope('global')}
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-all whitespace-nowrap ${
+                  statsScope === 'global'
+                    ? 'cyan-glow-active'
+                    : 'text-blue-900/75 hover:bg-white/70 hover:text-blue-950'
+                }`}
+              >
+                <Globe2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Global Workspace View</span>
+              </button>
+            </div>
+          </div>
+
+          {statsScope === 'branch' ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-100 bg-blue-50/40 px-4 py-3">
+                <div className="flex items-center gap-2 text-sm font-semibold text-blue-950">
+                  <MapPin className="h-4 w-4 text-cyan-600 shrink-0" aria-hidden="true" />
+                  <span>Branch: {stats.branch_view.branch}</span>
+                  {stats.user_branch && (
+                    <span className="text-xs font-normal text-cyan-800">(Assigned Branch)</span>
+                  )}
+                </div>
+
+                {!stats.user_branch && stats.branches.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="stats-branch-select" className="text-xs font-semibold text-slate-600">
+                      Select Branch:
+                    </label>
+                    <select
+                      id="stats-branch-select"
+                      value={statsBranchSelection || stats.selected_branch}
+                      onChange={(e) => setStatsBranchSelection(e.target.value)}
+                      className="cyan-glow-input min-h-[38px] rounded-lg border border-blue-200 bg-white px-3 text-xs font-semibold text-blue-950"
+                    >
+                      {stats.branches.map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
+                      <option value="__UNASSIGNED__">Unassigned</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+                <div className="rounded-xl border border-blue-200/80 bg-blue-50/30 p-3.5">
+                  <div className="text-xs font-medium text-slate-500">Total Vehicles in DB</div>
+                  <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-blue-950">
+                    {stats.branch_view.total_vehicles}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5">
+                  <div className="text-xs font-medium text-emerald-800">Available Now</div>
+                  <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-emerald-900">
+                    {stats.branch_view.available_now}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-cyan-200 bg-cyan-50/40 p-3.5">
+                  <div className="text-xs font-medium text-cyan-800">Out on Hire</div>
+                  <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-cyan-900">
+                    {stats.branch_view.out_on_hire}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3.5">
+                  <div className="text-xs font-medium text-blue-800">Out on Errands</div>
+                  <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-blue-950">
+                    {stats.branch_view.out_on_errands}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-3.5">
+                  <div className="text-xs font-medium text-amber-800">In Garages</div>
+                  <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-amber-900">
+                    {stats.branch_view.in_garages}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-red-200 bg-red-50/40 p-3.5">
+                  <div className="text-xs font-medium text-red-800">Accident Involved</div>
+                  <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-red-800">
+                    {stats.branch_view.accident_involved}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                  <div className="text-xs font-medium text-slate-600">Defleeted</div>
+                  <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-800">
+                    {stats.branch_view.defleeted}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-5">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
+                <div className="rounded-xl border border-blue-200/80 bg-blue-50/30 p-3.5">
+                  <div className="text-xs font-medium text-slate-500">Total DB Vehicles</div>
+                  <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-blue-950">
+                    {stats.global_view.total_vehicles}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5">
+                  <div className="text-xs font-medium text-emerald-800">Available Now</div>
+                  <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-emerald-900">
+                    {stats.global_view.available_now}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-cyan-200 bg-cyan-50/40 p-3.5">
+                  <div className="text-xs font-medium text-cyan-800">Out on Hire</div>
+                  <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-cyan-900">
+                    {stats.global_view.out_on_hire}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3.5">
+                  <div className="text-xs font-medium text-blue-800">Out on Errands</div>
+                  <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-blue-950">
+                    {stats.global_view.out_on_errands}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-3.5">
+                  <div className="text-xs font-medium text-amber-800">In Garages</div>
+                  <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-amber-900">
+                    {stats.global_view.in_garages}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-red-200 bg-red-50/40 p-3.5">
+                  <div className="text-xs font-medium text-red-800">Accident Involved</div>
+                  <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-red-800">
+                    {stats.global_view.accident_involved}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                  <div className="text-xs font-medium text-slate-600">Defleeted</div>
+                  <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-800">
+                    {stats.global_view.defleeted}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-cyan-300/80 bg-cyan-50/35 p-3.5">
+                  <div className="text-xs font-medium text-blue-900">Subhired vs Owned</div>
+                  <div className="mt-1 font-mono text-lg font-bold tabular-nums text-blue-950">
+                    {stats.global_view.subhired_count}{' '}
+                    <span className="text-xs font-sans font-normal text-slate-500">vs</span>{' '}
+                    {stats.global_view.company_owned_count}
+                  </div>
+                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded bg-blue-200">
+                    <div
+                      className="h-full bg-cyan-600"
+                      style={{
+                        width: `${
+                          stats.global_view.total_vehicles > 0
+                            ? Math.round(
+                                (stats.global_view.subhired_count /
+                                  stats.global_view.total_vehicles) *
+                                  100
+                              )
+                            : 0
+                        }%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {stats.global_view.by_branch.length > 0 && (
+                <div className="overflow-x-auto rounded-xl border border-blue-100">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-blue-100 bg-blue-50/60 font-semibold text-blue-900">
+                        <th className="py-2.5 px-3">Branch / Location</th>
+                        <th className="py-2.5 px-3 text-right">Total</th>
+                        <th className="py-2.5 px-3 text-right">Available</th>
+                        <th className="py-2.5 px-3 text-right">On Hire</th>
+                        <th className="py-2.5 px-3 text-right">On Errands</th>
+                        <th className="py-2.5 px-3 text-right">In Garages</th>
+                        <th className="py-2.5 px-3 text-right">Accident</th>
+                        <th className="py-2.5 px-3 text-right">Defleeted</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-blue-100">
+                      {stats.global_view.by_branch.map((row) => (
+                        <tr key={row.branch} className="hover:bg-cyan-50/35">
+                          <td className="py-2.5 px-3 font-semibold text-blue-950">{row.branch}</td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                            {row.total_vehicles}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700">
+                            {row.available_now}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-cyan-800">
+                            {row.out_on_hire}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-blue-800">
+                            {row.out_on_errands}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-amber-800">
+                            {row.in_garages}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-red-700">
+                            {row.accident_involved}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
+                            {row.defleeted}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Add / Edit Vehicle Modal */}
       {showForm && (
@@ -1322,6 +1873,37 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
                   placeholder="e.g. Toyota Hilux GD-6"
                   className="cyan-glow-input mt-1.5 block w-full min-h-[48px] rounded-xl border border-blue-200 px-3.5 text-base text-blue-950"
                 />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="v-branch" className="block text-sm font-semibold text-blue-950">
+                    Branch / Location
+                  </label>
+                  <input
+                    id="v-branch"
+                    type="text"
+                    list="vehicle-branch-suggestions"
+                    value={formBranch}
+                    onChange={(e) => setFormBranch(e.target.value)}
+                    placeholder="e.g. Harare Branch, Mutare Branch"
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[48px] rounded-xl border border-blue-200 px-3.5 text-base text-blue-950"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="v-ownership" className="block text-sm font-semibold text-blue-950">
+                    Vehicle Ownership
+                  </label>
+                  <select
+                    id="v-ownership"
+                    value={formOwnership}
+                    onChange={(e) => setFormOwnership(e.target.value as VehicleOwnershipType)}
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[48px] rounded-xl border border-blue-200 bg-white px-3.5 text-base text-blue-950"
+                  >
+                    <option value="COMPANY">Company Owned</option>
+                    <option value="SUBHIRED">Subhired (3rd Party Owner)</option>
+                  </select>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -1418,23 +2000,41 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
               )}
 
               {editingVehicle && (
-                <div className="flex items-center justify-between rounded-xl border border-blue-200 p-3.5 bg-blue-50/30">
-                  <div>
-                    <div className="text-sm font-semibold text-blue-950">Vehicle Active</div>
-                    <div className="text-xs text-slate-500">
-                      {!editingVehicle.active && !canAuthorizeGrounded
-                        ? 'Fleet Manager or Admin authorization required to reactivate'
-                        : 'Uncheck to retire a vehicle without deleting its history'}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between rounded-xl border border-blue-200 p-3.5 bg-blue-50/30">
+                    <div>
+                      <div className="text-sm font-semibold text-blue-950">Vehicle Active</div>
+                      <div className="text-xs text-slate-500">
+                        {!editingVehicle.active && !canAuthorizeGrounded
+                          ? 'Fleet Manager or Admin authorization required to reactivate'
+                          : 'Uncheck to disable a vehicle without deleting its history'}
+                      </div>
                     </div>
+                    <input
+                      type="checkbox"
+                      checked={formActive}
+                      disabled={!editingVehicle.active && !canAuthorizeGrounded}
+                      onChange={(e) => setFormActive(e.target.checked)}
+                      aria-label="Vehicle active"
+                      className="h-6 w-6 rounded border-blue-300 text-cyan-600 accent-cyan-600 disabled:opacity-40"
+                    />
                   </div>
-                  <input
-                    type="checkbox"
-                    checked={formActive}
-                    disabled={!editingVehicle.active && !canAuthorizeGrounded}
-                    onChange={(e) => setFormActive(e.target.checked)}
-                    aria-label="Vehicle active"
-                    className="h-6 w-6 rounded border-blue-300 text-cyan-600 accent-cyan-600 disabled:opacity-40"
-                  />
+
+                  <div className="flex items-center justify-between rounded-xl border border-red-200/80 p-3.5 bg-red-50/30">
+                    <div>
+                      <div className="text-sm font-semibold text-red-900">Mark as Defleeted</div>
+                      <div className="text-xs text-slate-600">
+                        Removes retired/sold vehicle from active availability while keeping stats &amp; history
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={formDefleeted}
+                      onChange={(e) => setFormDefleeted(e.target.checked)}
+                      aria-label="Mark vehicle as defleeted"
+                      className="h-6 w-6 rounded border-red-300 text-red-600 accent-red-600"
+                    />
+                  </div>
                 </div>
               )}
 
@@ -1458,6 +2058,16 @@ export const VehiclesView: React.FC<VehiclesViewProps> = ({
           </div>
         </div>
       )}
+      <datalist id="vehicle-branch-suggestions">
+        {Array.from(
+          new Set([
+            ...knownBranches,
+            ...(effectiveUserBranch ? [effectiveUserBranch] : []),
+          ])
+        ).map((b) => (
+          <option key={b} value={b} />
+        ))}
+      </datalist>
       {deleteConfirmModal}
     </div>
   );

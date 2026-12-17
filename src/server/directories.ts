@@ -7,18 +7,25 @@ import {
   getDriverMissingDocuments,
   normalizeDriverLicenceNumber,
   type AuditLogEntry,
+  type BranchVehicleStats,
   type DerivedStatus,
   type Driver,
+  type GlobalVehicleStats,
   type LicenceStatus,
   type Role,
   type UserPublic,
   type Vehicle,
   type VehicleCondition,
   type VehicleFuelType,
+  type VehicleOwnershipType,
 } from '../shared/types';
 import { recordAudit } from './audit';
 import { decryptTempSecret } from './crypto';
-import { checkAndNotifyVehicleServiceDues, notifyManagersInApp } from './notifications';
+import {
+  checkAndNotifyPartsTrackingDues,
+  checkAndNotifyVehicleServiceDues,
+  notifyManagersInApp,
+} from './notifications';
 import type { AppEnv } from './types';
 
 export interface RouteAuthDeps {
@@ -63,6 +70,8 @@ export function computeLicenceExpiryStatus(
 }
 
 export function mapVehicleRow(row: Record<string, unknown>): Vehicle {
+  const isSubhired =
+    row.ownership_type === 'SUBHIRED' || Number(row.is_subhired ?? 0) === 1;
   return {
     id: Number(row.id),
     reg_number: String(row.reg_number),
@@ -88,6 +97,10 @@ export function mapVehicleRow(row: Record<string, unknown>): Vehicle {
         : row.next_service_due_km !== null && row.next_service_due_km !== undefined
           ? Number(row.next_service_due_km)
           : null,
+    branch: row.branch !== undefined && row.branch !== null ? String(row.branch) : '',
+    ownership_type: (isSubhired ? 'SUBHIRED' : 'COMPANY') as VehicleOwnershipType,
+    defleeted: Number(row.defleeted ?? 0) === 1,
+    in_garage: Number(row.in_garage ?? 0) === 1,
     active: Number(row.active) === 1,
     created_at: String(row.created_at),
     derived_status: toDerivedStatus(row.open_trip_type),
@@ -243,6 +256,15 @@ export const VEHICLE_SELECT_SQL = `
     v.*,
     ot.id AS open_trip_id,
     ot.trip_type AS open_trip_type,
+    CASE WHEN v.ownership_type = 'SUBHIRED' OR EXISTS (
+      SELECT 1 FROM subhire_receipts sr
+      WHERE sr.vehicle_id = v.id AND sr.tenant_id = v.tenant_id AND sr.status = 'ACTIVE'
+    ) THEN 1 ELSE 0 END AS is_subhired,
+    CASE WHEN EXISTS (
+      SELECT 1 FROM garage_visits gv
+      WHERE gv.vehicle_id = v.id AND gv.tenant_id = v.tenant_id
+        AND gv.approval_status = 'APPROVED' AND gv.visit_status = 'IN_GARAGE'
+    ) THEN 1 ELSE 0 END AS in_garage,
     COALESCE((SELECT COUNT(*) FROM trips t WHERE t.vehicle_id = v.id AND t.tenant_id = v.tenant_id), 0) AS trip_count,
     COALESCE((
       SELECT SUM(ti.total_mileage)
@@ -252,6 +274,30 @@ export const VEHICLE_SELECT_SQL = `
     ), 0) AS total_trip_mileage
   FROM vehicles v
   LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.tenant_id = v.tenant_id AND ot.status = 'OPEN'
+`;
+
+const VEHICLE_DEFAULT_ORDER_SQL = `
+  ORDER BY v.active DESC,
+    CASE LOWER(TRIM(v.vehicle_type))
+      WHEN 'hatchback' THEN 1
+      WHEN 'sedan' THEN 2
+      WHEN 'mini suv' THEN 3
+      WHEN 'mini-suv' THEN 3
+      WHEN 'suv' THEN 4
+      WHEN 'single cab' THEN 5
+      WHEN 'double cab' THEN 6
+      WHEN 'kombi' THEN 7
+      WHEN 'mini-bus' THEN 7
+      WHEN 'mini bus' THEN 7
+      WHEN 'quantum' THEN 7
+      WHEN 'van' THEN 7
+      WHEN 'bus' THEN 8
+      WHEN 'truck' THEN 9
+      WHEN 'executive sedan' THEN 10
+      ELSE 99
+    END ASC,
+    LOWER(v.vehicle_type) ASC,
+    UPPER(v.reg_number) ASC
 `;
 
 const DRIVER_LINKED_SUBQUERIES_SQL = `
@@ -311,6 +357,10 @@ export function registerDirectoryRoutes(
     const status = (c.req.query('status') || '').trim();
     const condition = (c.req.query('condition') || '').trim();
     const vehicleClass = (c.req.query('vehicle_class') || '').trim();
+    const vehicleType = (c.req.query('vehicle_type') || '').trim();
+    const branch = (c.req.query('branch') || '').trim();
+    const ownershipType = (c.req.query('ownership_type') || '').trim().toUpperCase();
+    const defleetedParam = (c.req.query('defleeted') || '').trim();
     const includeInactive = c.req.query('includeInactive') === '1';
     const page = Math.max(1, Number(c.req.query('page') || 1));
     const limit = Math.min(500, Math.max(1, Number(c.req.query('limit') || 25)));
@@ -319,15 +369,15 @@ export function registerDirectoryRoutes(
     const clauses: string[] = ['v.tenant_id = ?'];
     const params: unknown[] = [tenantId];
 
-    if (!includeInactive) {
+    if (!includeInactive && defleetedParam !== '1') {
       clauses.push('v.active = 1');
     }
     if (q) {
       clauses.push(
-        '(LOWER(v.reg_number) LIKE ? OR LOWER(v.make_model) LIKE ? OR LOWER(v.vehicle_type) LIKE ?)'
+        "(LOWER(v.reg_number) LIKE ? OR LOWER(v.make_model) LIKE ? OR LOWER(v.vehicle_type) LIKE ? OR LOWER(COALESCE(v.branch, '')) LIKE ?)"
       );
       const like = `%${q}%`;
-      params.push(like, like, like);
+      params.push(like, like, like, like);
     }
     if (condition) {
       clauses.push('v.condition = ?');
@@ -336,6 +386,36 @@ export function registerDirectoryRoutes(
     if (vehicleClass === 'ECONOMY' || vehicleClass === 'HEAVY') {
       clauses.push('v.vehicle_class = ?');
       params.push(vehicleClass);
+    }
+    if (vehicleType) {
+      if (vehicleType.toLowerCase() === 'kombi/mini buses') {
+        clauses.push("LOWER(TRIM(v.vehicle_type)) IN ('kombi', 'mini-bus', 'mini bus', 'quantum', 'van')");
+      } else {
+        clauses.push('LOWER(TRIM(v.vehicle_type)) = LOWER(?)');
+        params.push(vehicleType);
+      }
+    }
+    if (branch) {
+      if (branch === '__UNASSIGNED__') {
+        clauses.push("TRIM(COALESCE(v.branch, '')) = ''");
+      } else {
+        clauses.push("LOWER(TRIM(COALESCE(v.branch, ''))) = LOWER(?)");
+        params.push(branch);
+      }
+    }
+    if (ownershipType === 'SUBHIRED') {
+      clauses.push(
+        "(v.ownership_type = 'SUBHIRED' OR EXISTS (SELECT 1 FROM subhire_receipts sr WHERE sr.vehicle_id = v.id AND sr.tenant_id = v.tenant_id AND sr.status = 'ACTIVE'))"
+      );
+    } else if (ownershipType === 'COMPANY') {
+      clauses.push(
+        "(COALESCE(v.ownership_type, 'COMPANY') != 'SUBHIRED' AND NOT EXISTS (SELECT 1 FROM subhire_receipts sr WHERE sr.vehicle_id = v.id AND sr.tenant_id = v.tenant_id AND sr.status = 'ACTIVE'))"
+      );
+    }
+    if (defleetedParam === '1') {
+      clauses.push('(COALESCE(v.defleeted, 0) = 1 OR v.active = 0)');
+    } else if (defleetedParam === '0') {
+      clauses.push('(COALESCE(v.defleeted, 0) = 0 AND v.active = 1)');
     }
     if (status === 'Available') {
       clauses.push('ot.id IS NULL');
@@ -350,7 +430,7 @@ export function registerDirectoryRoutes(
     const countRow = await c.env.DB.prepare(
       `SELECT COUNT(*) as total
        FROM vehicles v
-       LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.status = 'OPEN'
+       LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.tenant_id = v.tenant_id AND ot.status = 'OPEN'
        ${whereSql}`
     )
       .bind(...params)
@@ -359,7 +439,7 @@ export function registerDirectoryRoutes(
     const { results } = await c.env.DB.prepare(
       `${VEHICLE_SELECT_SQL}
        ${whereSql}
-       ORDER BY v.active DESC, v.reg_number ASC
+       ${VEHICLE_DEFAULT_ORDER_SQL}
        LIMIT ? OFFSET ?`
     )
       .bind(...params, limit, offset)
@@ -370,6 +450,196 @@ export function registerDirectoryRoutes(
       total: countRow?.total ?? 0,
       page,
       limit,
+    });
+  });
+
+  app.get('/vehicles/branches', requireAuth, requirePinChanged(), async (c) => {
+    const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
+
+    const { results: vehBranches } = await c.env.DB.prepare(
+      `SELECT DISTINCT TRIM(branch) AS branch
+       FROM vehicles
+       WHERE tenant_id = ? AND TRIM(COALESCE(branch, '')) != ''`
+    )
+      .bind(tenantId)
+      .all<{ branch: string }>();
+
+    const { results: userBranches } = await c.env.DB.prepare(
+      `SELECT DISTINCT TRIM(branch) AS branch
+       FROM users
+       WHERE tenant_id = ? AND TRIM(COALESCE(branch, '')) != ''`
+    )
+      .bind(tenantId)
+      .all<{ branch: string }>();
+
+    const mapByLower = new Map<string, string>();
+    for (const row of [...vehBranches, ...userBranches]) {
+      const cleaned = row.branch.trim();
+      if (cleaned && !mapByLower.has(cleaned.toLowerCase())) {
+        mapByLower.set(cleaned.toLowerCase(), cleaned);
+      }
+    }
+    if (actor.branch && actor.branch.trim() && !mapByLower.has(actor.branch.trim().toLowerCase())) {
+      mapByLower.set(actor.branch.trim().toLowerCase(), actor.branch.trim());
+    }
+
+    const branches = Array.from(mapByLower.values()).sort((a, b) =>
+      a.localeCompare(b, undefined, { sensitivity: 'base' })
+    );
+
+    return c.json({
+      branches,
+      user_branch: (actor.branch || '').trim(),
+    });
+  });
+
+  app.get('/vehicles/stats', requireAuth, requirePinChanged(), async (c) => {
+    const actor = c.get('user')!;
+    const tenantId = actor.tenant_id ?? 1;
+    const requestedBranch = (c.req.query('branch') || '').trim();
+    const userBranch = (actor.branch || '').trim();
+
+    const { results } = await c.env.DB.prepare(
+      `SELECT
+         v.id, v.branch, v.active, v.condition, v.ownership_type, v.defleeted,
+         ot.trip_type AS open_trip_type,
+         CASE WHEN v.ownership_type = 'SUBHIRED' OR EXISTS (
+           SELECT 1 FROM subhire_receipts sr
+           WHERE sr.vehicle_id = v.id AND sr.tenant_id = v.tenant_id AND sr.status = 'ACTIVE'
+         ) THEN 1 ELSE 0 END AS is_subhired,
+         CASE WHEN EXISTS (
+           SELECT 1 FROM garage_visits gv
+           WHERE gv.vehicle_id = v.id AND gv.tenant_id = v.tenant_id
+             AND gv.approval_status = 'APPROVED' AND gv.visit_status = 'IN_GARAGE'
+         ) THEN 1 ELSE 0 END AS in_garage
+       FROM vehicles v
+       LEFT JOIN trips ot ON ot.vehicle_id = v.id AND ot.tenant_id = v.tenant_id AND ot.status = 'OPEN'
+       WHERE v.tenant_id = ?`
+    )
+      .bind(tenantId)
+      .all<{
+        id: number;
+        branch: string | null;
+        active: number;
+        condition: string;
+        ownership_type: string | null;
+        defleeted: number | null;
+        open_trip_type: string | null;
+        is_subhired: number;
+        in_garage: number;
+      }>();
+
+    const emptyBucket = (branchName: string): BranchVehicleStats => ({
+      branch: branchName,
+      total_vehicles: 0,
+      available_now: 0,
+      out_on_hire: 0,
+      out_on_errands: 0,
+      in_garages: 0,
+      accident_involved: 0,
+      defleeted: 0,
+      subhired_count: 0,
+      company_owned_count: 0,
+    });
+
+    const accumulate = (bucket: BranchVehicleStats, row: (typeof results)[number]) => {
+      bucket.total_vehicles += 1;
+      const isActive = Number(row.active) === 1;
+      const isDefleeted = Number(row.defleeted ?? 0) === 1 || !isActive;
+      const inGarage = isActive && Number(row.in_garage ?? 0) === 1;
+      const isAccident = row.condition === 'Accident';
+      const isGrounded = row.condition === 'Grounded';
+
+      if (isDefleeted) {
+        bucket.defleeted += 1;
+      }
+      if (isAccident) {
+        bucket.accident_involved += 1;
+      }
+      if (isActive && row.open_trip_type === 'HIRE') {
+        bucket.out_on_hire += 1;
+      } else if (isActive && row.open_trip_type === 'ERRAND') {
+        bucket.out_on_errands += 1;
+      }
+      if (inGarage) {
+        bucket.in_garages += 1;
+      }
+      if (isActive && !isDefleeted && !row.open_trip_type && !inGarage && !isAccident && !isGrounded) {
+        bucket.available_now += 1;
+      }
+      if (Number(row.is_subhired ?? 0) === 1) {
+        bucket.subhired_count += 1;
+      } else {
+        bucket.company_owned_count += 1;
+      }
+    };
+
+    const branchMap = new Map<string, BranchVehicleStats>();
+    const branchLabelByLower = new Map<string, string>();
+    const globalTotals = emptyBucket('ALL');
+
+    for (const row of results) {
+      accumulate(globalTotals, row);
+      const rawBranch = (row.branch || '').trim();
+      const label = rawBranch || 'Unassigned';
+      const key = label.toLowerCase();
+      if (!branchLabelByLower.has(key)) {
+        branchLabelByLower.set(key, label);
+      }
+      const canonical = branchLabelByLower.get(key)!;
+      if (!branchMap.has(canonical)) {
+        branchMap.set(canonical, emptyBucket(canonical));
+      }
+      accumulate(branchMap.get(canonical)!, row);
+    }
+
+    const { results: userBranches } = await c.env.DB.prepare(
+      `SELECT DISTINCT TRIM(branch) AS branch
+       FROM users
+       WHERE tenant_id = ? AND TRIM(COALESCE(branch, '')) != ''`
+    )
+      .bind(tenantId)
+      .all<{ branch: string }>();
+
+    for (const ub of userBranches) {
+      const cleaned = ub.branch.trim();
+      if (cleaned && !branchLabelByLower.has(cleaned.toLowerCase())) {
+        branchLabelByLower.set(cleaned.toLowerCase(), cleaned);
+        branchMap.set(cleaned, emptyBucket(cleaned));
+      }
+    }
+    if (userBranch && !branchLabelByLower.has(userBranch.toLowerCase())) {
+      branchLabelByLower.set(userBranch.toLowerCase(), userBranch);
+      branchMap.set(userBranch, emptyBucket(userBranch));
+    }
+
+    const namedBranches = Array.from(branchMap.keys())
+      .filter((b) => b !== 'Unassigned')
+      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+
+    const effectiveBranchInput = userBranch && !requestedBranch ? userBranch : requestedBranch || userBranch || namedBranches[0] || 'Unassigned';
+    const matchedKey =
+      branchLabelByLower.get(effectiveBranchInput.toLowerCase()) ?? effectiveBranchInput;
+    const branchView = branchMap.get(matchedKey) ?? emptyBucket(effectiveBranchInput);
+
+    const byBranch = Array.from(branchMap.values()).sort((a, b) => {
+      if (a.branch === 'Unassigned') return 1;
+      if (b.branch === 'Unassigned') return -1;
+      return b.total_vehicles - a.total_vehicles || a.branch.localeCompare(b.branch);
+    });
+
+    const globalView: GlobalVehicleStats = {
+      ...globalTotals,
+      by_branch: byBranch,
+    };
+
+    return c.json({
+      user_branch: userBranch,
+      selected_branch: branchView.branch,
+      branches: namedBranches,
+      branch_view: branchView,
+      global_view: globalView,
     });
   });
 
@@ -475,6 +745,9 @@ export function registerDirectoryRoutes(
         condition?: VehicleCondition;
         last_known_mileage?: number;
         next_service_due_km?: number | null;
+        branch?: string;
+        ownership_type?: VehicleOwnershipType;
+        defleeted?: boolean;
       };
       try {
         body = await c.req.json();
@@ -492,6 +765,10 @@ export function registerDirectoryRoutes(
           : 'petrol';
       const condition = body.condition || 'Good';
       const mileage = Number(body.last_known_mileage ?? 0);
+      const branch = (body.branch || '').trim();
+      const ownershipType: VehicleOwnershipType =
+        body.ownership_type === 'SUBHIRED' ? 'SUBHIRED' : 'COMPANY';
+      const defleeted = Boolean(body.defleeted);
       const nextServiceDueKm =
         body.next_service_due_km !== undefined &&
         body.next_service_due_km !== null &&
@@ -550,8 +827,12 @@ export function registerDirectoryRoutes(
       }
 
       const res = await c.env.DB.prepare(
-        `INSERT INTO vehicles (tenant_id, reg_number, vehicle_type, vehicle_class, make_model, colour, fuel_type, condition, last_known_mileage, next_service_due_km, next_service_mileage, active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+        `INSERT INTO vehicles (
+           tenant_id, reg_number, vehicle_type, vehicle_class, make_model, colour, fuel_type,
+           condition, last_known_mileage, next_service_due_km, next_service_mileage,
+           branch, ownership_type, defleeted, active
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
       )
         .bind(
           tenantId,
@@ -564,7 +845,10 @@ export function registerDirectoryRoutes(
           condition,
           mileage,
           nextServiceDueKm,
-          nextServiceDueKm
+          nextServiceDueKm,
+          branch,
+          ownershipType,
+          defleeted ? 1 : 0
         )
         .run();
 
@@ -587,6 +871,9 @@ export function registerDirectoryRoutes(
           vehicle_type: created.vehicle_type,
           vehicle_class: created.vehicle_class,
           make_model: created.make_model,
+          branch: created.branch ?? '',
+          ownership_type: created.ownership_type ?? 'COMPANY',
+          defleeted: Boolean(created.defleeted),
           condition: created.condition,
           last_known_mileage: created.last_known_mileage,
           next_service_due_km: created.next_service_due_km ?? null,
@@ -601,7 +888,7 @@ export function registerDirectoryRoutes(
           eventType: 'VEHICLE_CREATED',
           priority: condition === 'Accident' || condition === 'Grounded' ? 'HIGH' : 'NORMAL',
           title: `Vehicle added: ${created.reg_number}`,
-          body: `${actor.full_name} added ${created.make_model} (${created.vehicle_type} · ${created.vehicle_class}) with mileage ${created.last_known_mileage.toLocaleString()} km.`,
+          body: `${actor.full_name} added ${created.make_model} (${created.vehicle_type} · ${created.vehicle_class}${created.branch ? ` · ${created.branch}` : ''}) with mileage ${created.last_known_mileage.toLocaleString()} km.`,
         },
         { env: c.env, tenantId, roles: ['ADMIN', 'SUPERVISOR', 'FLEET_MANAGER'] }
       );
@@ -646,6 +933,9 @@ export function registerDirectoryRoutes(
         condition?: VehicleCondition;
         last_known_mileage?: number;
         next_service_due_km?: number | null;
+        branch?: string;
+        ownership_type?: VehicleOwnershipType;
+        defleeted?: boolean;
         active?: boolean;
       };
       try {
@@ -675,6 +965,14 @@ export function registerDirectoryRoutes(
           : (oldVehicle.fuel_type ?? 'petrol');
       const nextCondition =
         body.condition !== undefined ? body.condition : oldVehicle.condition;
+      const nextBranch =
+        body.branch !== undefined ? String(body.branch).trim() : (oldVehicle.branch ?? '');
+      const nextOwnershipType: VehicleOwnershipType =
+        body.ownership_type === 'SUBHIRED' || body.ownership_type === 'COMPANY'
+          ? body.ownership_type
+          : (oldVehicle.ownership_type ?? 'COMPANY');
+      const nextDefleeted =
+        body.defleeted !== undefined ? Boolean(body.defleeted) : Boolean(oldVehicle.defleeted);
       const nextActive = body.active !== undefined ? Boolean(body.active) : oldVehicle.active;
       const nextMileage =
         body.last_known_mileage !== undefined
@@ -764,10 +1062,10 @@ export function registerDirectoryRoutes(
         }
       }
 
-      if (!nextActive && oldVehicle.open_trip_id) {
+      if ((!nextActive || nextDefleeted) && oldVehicle.open_trip_id) {
         return c.json(
           {
-            error: `Cannot disable ${oldVehicle.reg_number} while it is currently ${oldVehicle.derived_status}. Close the trip first.`,
+            error: `Cannot ${nextDefleeted ? 'defleet' : 'disable'} ${oldVehicle.reg_number} while it is currently ${oldVehicle.derived_status}. Close the trip first.`,
           },
           400
         );
@@ -786,7 +1084,9 @@ export function registerDirectoryRoutes(
 
       await c.env.DB.prepare(
         `UPDATE vehicles
-         SET reg_number = ?, vehicle_type = ?, vehicle_class = ?, make_model = ?, colour = ?, fuel_type = ?, condition = ?, last_known_mileage = ?, next_service_due_km = ?, next_service_mileage = ?, active = ?
+         SET reg_number = ?, vehicle_type = ?, vehicle_class = ?, make_model = ?, colour = ?, fuel_type = ?,
+             condition = ?, last_known_mileage = ?, next_service_due_km = ?, next_service_mileage = ?,
+             branch = ?, ownership_type = ?, defleeted = ?, active = ?
          WHERE id = ? AND tenant_id = ?`
       )
         .bind(
@@ -800,6 +1100,9 @@ export function registerDirectoryRoutes(
           nextMileage,
           nextServiceDueKm,
           nextServiceDueKm,
+          nextBranch,
+          nextOwnershipType,
+          nextDefleeted ? 1 : 0,
           nextActive ? 1 : 0,
           id,
           tenantId
@@ -827,6 +1130,9 @@ export function registerDirectoryRoutes(
           vehicle_type: oldVehicle.vehicle_type,
           vehicle_class: oldVehicle.vehicle_class,
           make_model: oldVehicle.make_model,
+          branch: oldVehicle.branch ?? '',
+          ownership_type: oldVehicle.ownership_type ?? 'COMPANY',
+          defleeted: Boolean(oldVehicle.defleeted),
           condition: oldVehicle.condition,
           last_known_mileage: oldVehicle.last_known_mileage,
           next_service_due_km: oldVehicle.next_service_due_km ?? null,
@@ -837,6 +1143,9 @@ export function registerDirectoryRoutes(
           vehicle_type: updated.vehicle_type,
           vehicle_class: updated.vehicle_class,
           make_model: updated.make_model,
+          branch: updated.branch ?? '',
+          ownership_type: updated.ownership_type ?? 'COMPANY',
+          defleeted: Boolean(updated.defleeted),
           condition: updated.condition,
           last_known_mileage: updated.last_known_mileage,
           next_service_due_km: updated.next_service_due_km ?? null,
@@ -870,6 +1179,7 @@ export function registerDirectoryRoutes(
       if (updated.next_service_due_km !== null && updated.next_service_due_km !== undefined) {
         await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env, tenantId });
       }
+      await checkAndNotifyPartsTrackingDues(c.env.DB, { env: c.env, tenantId });
 
       return c.json({ vehicle: updated });
     }
@@ -966,6 +1276,12 @@ export function registerDirectoryRoutes(
         await c.env.DB.prepare('DELETE FROM trips WHERE vehicle_id = ? AND tenant_id = ?').bind(id, tenantId).run();
       }
 
+      await c.env.DB.prepare('DELETE FROM vehicle_parts_tracking WHERE vehicle_id = ? AND tenant_id = ?')
+        .bind(id, tenantId)
+        .run();
+      await c.env.DB.prepare('UPDATE parts_inventory SET vehicle_id = NULL WHERE vehicle_id = ? AND tenant_id = ?')
+        .bind(id, tenantId)
+        .run();
       await c.env.DB.prepare('DELETE FROM vehicle_maintenance_logs WHERE vehicle_id = ? AND tenant_id = ?')
         .bind(id, tenantId)
         .run();

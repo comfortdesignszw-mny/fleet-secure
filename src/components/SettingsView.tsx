@@ -193,6 +193,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newUsername, setNewUsername] = useState('');
   const [newFullName, setNewFullName] = useState('');
   const [newRole, setNewRole] = useState<Role>('DRIVER');
+  const [newBranch, setNewBranch] = useState('');
   const [newPin, setNewPin] = useState('');
   const [newDriverId, setNewDriverId] = useState<number | null>(null);
   const [creatingUser, setCreatingUser] = useState(false);
@@ -201,9 +202,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [editingUser, setEditingUser] = useState<UserPublic | null>(null);
   const [editFullName, setEditFullName] = useState('');
   const [editRole, setEditRole] = useState<Role>('DRIVER');
+  const [editBranch, setEditBranch] = useState('');
   const [editActive, setEditActive] = useState(true);
   const [editResetPin, setEditResetPin] = useState('');
   const [savingUser, setSavingUser] = useState(false);
+  const [knownBranches, setKnownBranches] = useState<string[]>([]);
 
   // Delete user confirmation modal
   const [confirmDeleteUser, setConfirmDeleteUser] = useState<UserPublic | null>(null);
@@ -335,6 +338,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   useEffect(() => {
     if (tab === 'users' && canLoadStaffData) {
       void loadUsers();
+      void api
+        .listVehicleBranches()
+        .then((r) => setKnownBranches(r.branches))
+        .catch(() => undefined);
     }
   }, [tab, canLoadStaffData, loadUsers]);
 
@@ -774,6 +781,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         username: newUsername.trim(),
         full_name: newFullName.trim(),
         role: newRole,
+        branch: newBranch.trim() || null,
         pin: newPin.trim(),
         ...(newDriverId && newRole === 'DRIVER' ? { driver_id: newDriverId } : {}),
       });
@@ -781,6 +789,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setNewUsername('');
       setNewFullName('');
       setNewRole('DRIVER');
+      setNewBranch('');
       setNewPin('');
       setNewDriverId(null);
       setUsersMsg(
@@ -800,6 +809,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setEditingUser(u);
     setEditFullName(u.full_name);
     setEditRole(u.role);
+    setEditBranch(u.branch ?? '');
     setEditActive(u.active);
     setEditResetPin('');
     setUsersErr(null);
@@ -815,11 +825,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const payload: {
         full_name?: string;
         role?: Role;
+        branch?: string | null;
         active?: boolean;
         resetPin?: string;
       } = {
         full_name: editFullName.trim(),
         role: editRole,
+        branch: editBranch.trim() || null,
         active: editActive,
       };
       if (editResetPin.trim()) {
@@ -827,6 +839,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
       const res = await api.updateUser(editingUser.id, payload);
       setEditingUser(null);
+      if (res.user.id === currentUser.id) {
+        onUserUpdated(res.user);
+      }
       setUsersMsg(`Updated ${res.user.full_name} (${res.user.username}).`);
       await loadUsers();
     } catch (err) {
@@ -864,7 +879,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="font-display text-2xl font-bold text-blue-950">
+          <h1 className="page-heading-fluid font-bold text-blue-950">
             {isAdmin
               ? en.settings.title
               : canManageStaff
@@ -969,7 +984,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {!isAdmin && (
             <div className="rounded-2xl border border-blue-200/80 bg-white p-5 shadow-xs">
               <h2 className="text-base font-semibold text-blue-950">Your Account</h2>
-              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3 text-sm">
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-4 text-sm">
                 <div>
                   <div className="text-xs font-medium text-slate-500">Full Name</div>
                   <div className="mt-0.5 font-semibold text-blue-950">{currentUser.full_name}</div>
@@ -981,6 +996,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div>
                   <div className="text-xs font-medium text-slate-500">Role</div>
                   <div className="mt-0.5 font-semibold text-cyan-700">{ROLE_LABELS[currentUser.role]}</div>
+                </div>
+                <div>
+                  <div className="text-xs font-medium text-slate-500">Assigned Branch</div>
+                  <div className="mt-0.5 font-semibold text-blue-950">
+                    {currentUser.branch || 'All Branches'}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1432,6 +1453,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </div>
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-blue-800/70">
                         <span className="font-medium text-blue-900">{ROLE_LABELS[u.role]}</span>
+                        {u.branch && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-semibold text-blue-800">{u.branch}</span>
+                          </>
+                        )}
                         <span aria-hidden="true">·</span>
                         {u.active ? (
                           <span className="inline-flex items-center gap-1 font-medium text-cyan-700">
@@ -1727,6 +1754,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               <div>
+                <label htmlFor="cu-branch" className="block text-sm font-semibold text-blue-950">
+                  Assigned Branch / Location (optional)
+                </label>
+                <input
+                  id="cu-branch"
+                  type="text"
+                  list="staff-branch-suggestions"
+                  value={newBranch}
+                  onChange={(e) => setNewBranch(e.target.value)}
+                  placeholder="e.g. Harare Branch, Mutare Branch"
+                  className="cyan-glow-input mt-1.5 block w-full min-h-[48px] rounded-xl border border-blue-200 px-3.5 text-base text-blue-950"
+                />
+              </div>
+
+              <div>
                 <label htmlFor="cu-pin" className="block text-sm font-semibold text-blue-950">
                   Temporary PIN or Password
                 </label>
@@ -1820,6 +1862,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </select>
               </div>
 
+              <div>
+                <label htmlFor="eu-branch" className="block text-sm font-semibold text-blue-950">
+                  Assigned Branch / Location (optional)
+                </label>
+                <input
+                  id="eu-branch"
+                  type="text"
+                  list="staff-branch-suggestions"
+                  value={editBranch}
+                  onChange={(e) => setEditBranch(e.target.value)}
+                  placeholder="e.g. Harare Branch, Mutare Branch (leave blank for All)"
+                  className="cyan-glow-input mt-1.5 block w-full min-h-[48px] rounded-xl border border-blue-200 px-3.5 text-base text-blue-950"
+                />
+              </div>
+
               <div className="flex items-center justify-between rounded-xl border border-blue-200/80 bg-blue-50/40 p-3.5">
                 <div>
                   <div className="text-sm font-semibold text-blue-950">Account Active</div>
@@ -1906,6 +1963,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       )}
+      <datalist id="staff-branch-suggestions">
+        {Array.from(
+          new Set([
+            ...knownBranches,
+            ...users.map((u) => u.branch).filter((b): b is string => Boolean(b)),
+          ])
+        ).map((b) => (
+          <option key={b} value={b} />
+        ))}
+      </datalist>
     </div>
   );
 };

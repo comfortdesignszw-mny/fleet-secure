@@ -51,21 +51,58 @@ export const FUEL_FRACTIONS: Record<FuelLevel, number> = {
 export type VehicleClass = 'ECONOMY' | 'HEAVY';
 
 export const VEHICLE_TYPE_TO_CLASS: Record<string, VehicleClass> = {
-  Sedan: 'ECONOMY',
   Hatchback: 'ECONOMY',
+  Sedan: 'ECONOMY',
   'Mini SUV': 'ECONOMY',
-  'Double Cab': 'HEAVY',
-  'Single Cab': 'HEAVY',
   SUV: 'HEAVY',
+  'Single Cab': 'HEAVY',
+  'Double Cab': 'HEAVY',
+  Kombi: 'HEAVY',
+  'Mini-Bus': 'HEAVY',
+  Quantum: 'HEAVY',
+  Van: 'HEAVY',
+  Bus: 'HEAVY',
   Truck: 'HEAVY',
   'Executive Sedan': 'HEAVY',
-  Kombi: 'HEAVY',
-  Van: 'HEAVY',
-  Quantum: 'HEAVY',
-  Bus: 'HEAVY',
 };
 
 export const VEHICLE_TYPES = Object.keys(VEHICLE_TYPE_TO_CLASS);
+
+export const VEHICLE_TYPE_SORT_ORDER: Record<string, number> = {
+  hatchback: 1,
+  sedan: 2,
+  'mini suv': 3,
+  'mini-suv': 3,
+  suv: 4,
+  'single cab': 5,
+  'double cab': 6,
+  kombi: 7,
+  'mini-bus': 7,
+  'mini bus': 7,
+  quantum: 7,
+  van: 7,
+  bus: 8,
+  truck: 9,
+  'executive sedan': 10,
+};
+
+export function getVehicleTypeSortRank(vehicleType: string | null | undefined): number {
+  const norm = String(vehicleType ?? '').trim().toLowerCase();
+  return VEHICLE_TYPE_SORT_ORDER[norm] ?? 99;
+}
+
+export function compareVehiclesByDefaultOrder(
+  a: Pick<Vehicle, 'active' | 'vehicle_type' | 'reg_number'>,
+  b: Pick<Vehicle, 'active' | 'vehicle_type' | 'reg_number'>
+): number {
+  if (a.active !== b.active) return a.active ? -1 : 1;
+  const rankDiff =
+    getVehicleTypeSortRank(a.vehicle_type) - getVehicleTypeSortRank(b.vehicle_type);
+  if (rankDiff !== 0) return rankDiff;
+  const typeDiff = a.vehicle_type.localeCompare(b.vehicle_type, undefined, { sensitivity: 'base' });
+  if (typeDiff !== 0) return typeDiff;
+  return a.reg_number.localeCompare(b.reg_number, undefined, { sensitivity: 'base' });
+}
 
 export const VEHICLE_CONDITIONS = [
   'Very Good',
@@ -84,6 +121,7 @@ export interface UserPublic {
   username: string;
   full_name: string;
   role: Role;
+  branch?: string;
   active: boolean;
   must_change_pin: boolean;
   driver_id?: number | null;
@@ -153,6 +191,8 @@ export const VEHICLE_FUEL_TYPES: readonly { value: VehicleFuelType; label: strin
   { value: 'ev', label: 'Electric (EV)' },
 ] as const;
 
+export type VehicleOwnershipType = 'COMPANY' | 'SUBHIRED';
+
 export interface Vehicle {
   id: number;
   reg_number: string;
@@ -167,12 +207,50 @@ export interface Vehicle {
   last_fuel_level?: FuelLevel | null;
   next_service_due_km?: number | null;
   next_service_mileage?: number | null;
+  branch?: string;
+  ownership_type?: VehicleOwnershipType;
+  defleeted?: boolean;
+  in_garage?: boolean;
   active: boolean;
   created_at: string;
   derived_status: DerivedStatus;
   open_trip_id: number | null;
   trip_count?: number;
   total_trip_mileage?: number;
+}
+
+export interface BranchVehicleStats {
+  branch: string;
+  total_vehicles: number;
+  available_now: number;
+  out_on_hire: number;
+  out_on_errands: number;
+  in_garages: number;
+  accident_involved: number;
+  defleeted: number;
+  subhired_count: number;
+  company_owned_count: number;
+}
+
+export interface GlobalVehicleStats {
+  total_vehicles: number;
+  available_now: number;
+  out_on_hire: number;
+  out_on_errands: number;
+  in_garages: number;
+  accident_involved: number;
+  defleeted: number;
+  subhired_count: number;
+  company_owned_count: number;
+  by_branch: BranchVehicleStats[];
+}
+
+export interface VehicleDirectoryStatsResponse {
+  user_branch: string;
+  selected_branch: string;
+  branches: string[];
+  branch_view: BranchVehicleStats;
+  global_view: GlobalVehicleStats;
 }
 
 export const DRIVER_LICENCE_CODES = [
@@ -519,11 +597,39 @@ export interface VehicleMaintenanceLog {
 export type GarageApprovalStatus = 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
 export type GarageVisitStatus = 'SCHEDULED' | 'IN_GARAGE' | 'COMPLETED' | 'CANCELLED';
 
+export type GarageVisitWorkflowStage =
+  | 'PENDING'
+  | 'APPROVED_BY_ADMIN'
+  | 'GARAGE_SERVICE_IN_PROGRESS'
+  | 'DONE_AND_BACK_TO_OFFICE'
+  | 'REJECTED'
+  | 'CANCELLED';
+
+export interface ExternalGarage {
+  id: number;
+  tenant_id: number;
+  name: string;
+  address: string;
+  contact_number: string;
+  contact_person: string;
+  location: string;
+  specialty: string;
+  notes: string;
+  active: boolean;
+  created_by: number | null;
+  created_at: string;
+}
+
 export interface GarageVisit {
   id: number;
   vehicle_id: number;
   reg_number: string;
   make_model: string;
+  garage_id?: number | null;
+  garage_name?: string | null;
+  garage_location?: string | null;
+  garage_contact_person?: string | null;
+  garage_contact_number?: string | null;
   visit_date: string;
   workshop_name: string;
   reason: string;
@@ -532,6 +638,7 @@ export interface GarageVisit {
   actual_cost: number | null;
   approval_status: GarageApprovalStatus;
   visit_status: GarageVisitStatus;
+  workflow_stage?: GarageVisitWorkflowStage;
   notes: string;
   requested_by: number | null;
   requested_by_name?: string;
@@ -571,6 +678,59 @@ export interface PartsPurchaseRequest {
   created_at: string;
 }
 
+export type PartsInventoryCategory = 'VEHICLE_SPECIFIC' | 'ORDINARY_STOCK';
+
+export interface PartsInventoryItem {
+  id: number;
+  tenant_id: number;
+  part_name: string;
+  part_number: string;
+  category: PartsInventoryCategory;
+  vehicle_id: number | null;
+  reg_number: string | null;
+  make_model: string | null;
+  quantity_on_hand: number;
+  unit: string;
+  unit_cost: number | null;
+  supplier: string;
+  source_request_id: number | null;
+  notes: string;
+  created_by: number | null;
+  created_by_name?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type PartTrackingStatus = 'ACTIVE' | 'REPLACED';
+export type PartDueState = 'OK' | 'DUE_SOON' | 'OVERDUE' | 'REPLACED';
+
+export interface VehiclePartTrackingItem {
+  id: number;
+  tenant_id: number;
+  vehicle_id: number;
+  reg_number: string;
+  make_model: string;
+  vehicle_type: string;
+  current_mileage_km: number;
+  part_id: number | null;
+  part_name: string;
+  installed_date: string;
+  installed_odometer_km: number;
+  service_interval_km: number;
+  due_odometer_km: number;
+  km_travelled: number;
+  remaining_km: number;
+  due_state: PartDueState;
+  status: PartTrackingStatus;
+  replaced_at: string | null;
+  replaced_odometer_km: number | null;
+  notified_due_at: string | null;
+  notes: string;
+  created_by: number | null;
+  created_by_name?: string;
+  created_at: string;
+}
+
 export type NextServiceStatus = 'UNSET' | 'OK' | 'DUE_SOON' | 'OVERDUE';
 
 export interface VehicleServiceDueSummary {
@@ -589,7 +749,11 @@ export interface VehicleServiceDueSummary {
 export interface FleetMaintenanceOverview {
   maintenanceLogs: VehicleMaintenanceLog[];
   garageVisits: GarageVisit[];
+  vehiclesInGarages: GarageVisit[];
+  externalGarages: ExternalGarage[];
   partsRequests: PartsPurchaseRequest[];
+  partsInventory: PartsInventoryItem[];
+  partsTracking: VehiclePartTrackingItem[];
   serviceDues: VehicleServiceDueSummary[];
   summary: {
     totalLogs: number;
@@ -600,9 +764,13 @@ export interface FleetMaintenanceOverview {
     approvedGarageCount?: number;
     completedGarageCount?: number;
     totalGarageVisits?: number;
+    externalGaragesCount?: number;
     pendingPartsAuthorizations: number;
     approvedPartsCount?: number;
     purchasedPartsCount?: number;
+    ordinaryPartsStockCount?: number;
+    partsTrackingDueCount?: number;
+    partsTrackingOverdueCount?: number;
     serviceDueSoonOrOverdueCount: number;
     serviceOverdueCount?: number;
     serviceDueSoonCount?: number;

@@ -669,7 +669,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <p className="text-sm font-medium text-cyan-700">
             {companyName} · {ROLE_LABELS[user.role]}
           </p>
-          <h1 className="mt-1 font-display text-2xl sm:text-3xl font-bold text-blue-950">
+          <h1 className="mt-1 page-heading-fluid font-bold text-blue-950">
             Welcome, {user.full_name}
           </h1>
         </div>

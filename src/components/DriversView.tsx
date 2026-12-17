@@ -901,7 +901,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
                     {detailDriver.licence_code ? ` · ${detailDriver.licence_code}` : ''}
                     {!detailDriver.active && ' · Inactive'}
                   </div>
-                  <h1 className="mt-1 font-display text-2xl font-bold text-blue-950">
+                  <h1 className="mt-1 page-heading-fluid font-bold text-blue-950">
                     {detailDriver.full_name}
                   </h1>
                 </div>
@@ -1067,7 +1067,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="font-display text-2xl font-bold text-blue-950">Drivers Directory</h1>
+          <h1 className="page-heading-fluid font-bold text-blue-950">Drivers Directory</h1>
           <p className="mt-1 text-base text-slate-600">
             {isDriverRole
               ? 'Driver roster showing full name and live availability.'

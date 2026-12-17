@@ -1,16 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Building2,
   Car,
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  Edit3,
   Eye,
   FileText,
   Gauge,
+  MapPin,
+  Minus,
   Package,
+  Phone,
   Plus,
+  Search,
   ShieldCheck,
+  TimerReset,
+  User,
   Wrench,
   X,
   XCircle,
@@ -29,15 +37,21 @@ import {
   VEHICLE_TYPES,
   VEHICLE_TYPE_TO_CLASS,
   formatHarareTime,
+  type ExternalGarage,
   type FleetMaintenanceOverview,
   type GarageVisit,
   type GarageVisitStatus,
+  type GarageVisitWorkflowStage,
   type MaintenanceRecordType,
   type NextServiceStatus,
+  type PartDueState,
+  type PartsInventoryCategory,
+  type PartsInventoryItem,
   type PartsPurchaseRequest,
   type Role,
   type Vehicle,
   type VehicleCondition,
+  type VehiclePartTrackingItem,
   type VehicleServiceDueSummary,
 } from '../shared/types';
 import { DocumentUploadField, isPdfDataUrl } from './DocumentUploadField';
@@ -47,7 +61,15 @@ interface FleetMaintenanceViewProps {
   onOpenVehicle?: (vehicleId: number) => void;
 }
 
-type MaintenanceTab = 'service-dues' | 'history' | 'garage' | 'parts';
+type MaintenanceTab =
+  | 'service-dues'
+  | 'vehicles-in-garages'
+  | 'external-garages'
+  | 'garage'
+  | 'parts'
+  | 'parts-inventory'
+  | 'parts-tracking'
+  | 'history';
 
 function getHarareTodayIso(): string {
   return new Intl.DateTimeFormat('en-CA', {
@@ -56,6 +78,16 @@ function getHarareTodayIso(): string {
     month: '2-digit',
     day: '2-digit',
   }).format(new Date());
+}
+
+function deriveStageClient(visit: GarageVisit): GarageVisitWorkflowStage {
+  if (visit.workflow_stage) return visit.workflow_stage;
+  if (visit.approval_status === 'REJECTED') return 'REJECTED';
+  if (visit.visit_status === 'CANCELLED') return 'CANCELLED';
+  if (visit.approval_status === 'PENDING_APPROVAL') return 'PENDING';
+  if (visit.visit_status === 'COMPLETED') return 'DONE_AND_BACK_TO_OFFICE';
+  if (visit.visit_status === 'IN_GARAGE') return 'GARAGE_SERVICE_IN_PROGRESS';
+  return 'APPROVED_BY_ADMIN';
 }
 
 function ServiceDueBadge({ status }: { status: NextServiceStatus }) {
@@ -106,8 +138,84 @@ function ApprovalStatusBadge({ status }: { status: string }) {
   return (
     <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-900">
       <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-      <span>Waiting for Admin Authorization</span>
+      <span>Pending Admin</span>
     </span>
+  );
+}
+
+function PartDueBadge({ state }: { state: PartDueState }) {
+  if (state === 'OVERDUE') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-red-300 bg-red-50 px-2 py-0.5 text-xs font-bold text-red-800">
+        <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>Part Change Required</span>
+      </span>
+    );
+  }
+  if (state === 'DUE_SOON') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-900">
+        <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>Due Soon</span>
+      </span>
+    );
+  }
+  if (state === 'REPLACED') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700">
+        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>Replaced</span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800">
+      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+      <span>Active Countdown</span>
+    </span>
+  );
+}
+
+function GarageStageStepper({ stage }: { stage: GarageVisitWorkflowStage }) {
+  if (stage === 'REJECTED' || stage === 'CANCELLED') {
+    return (
+      <div className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-800">
+        <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>{stage === 'REJECTED' ? 'Rejected by Admin' : 'Visit Cancelled'}</span>
+      </div>
+    );
+  }
+
+  const steps: Array<{ key: GarageVisitWorkflowStage; label: string }> = [
+    { key: 'PENDING', label: '1. Pending' },
+    { key: 'APPROVED_BY_ADMIN', label: '2. Approved' },
+    { key: 'GARAGE_SERVICE_IN_PROGRESS', label: '3. In Garage' },
+    { key: 'DONE_AND_BACK_TO_OFFICE', label: '4. Done & Back' },
+  ];
+  const currentIdx = steps.findIndex((s) => s.key === stage);
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-1.5" aria-label="Garage workflow stages">
+      {steps.map((step, idx) => {
+        const completed = idx < currentIdx || (stage === 'DONE_AND_BACK_TO_OFFICE' && idx === 3);
+        const current = idx === currentIdx && stage !== 'DONE_AND_BACK_TO_OFFICE';
+        return (
+          <span
+            key={step.key}
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+              completed
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                : current
+                  ? 'border-cyan-400 bg-cyan-50 text-blue-950'
+                  : 'border-slate-200 bg-slate-50 text-slate-400'
+            }`}
+          >
+            {completed && <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />}
+            <span>{step.label}</span>
+          </span>
+        );
+      })}
+    </div>
   );
 }
 
@@ -135,6 +243,11 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // Filters within subsections
+  const [garageSearch, setGarageSearch] = useState('');
+  const [inventoryFilter, setInventoryFilter] = useState<'ALL' | PartsInventoryCategory>('ALL');
+  const [trackingFilter, setTrackingFilter] = useState<'ACTIVE' | 'ALL'>('ACTIVE');
+
   // Inline Edit Next Service Due Modal
   const [editingDueVehicle, setEditingDueVehicle] = useState<VehicleServiceDueSummary | null>(null);
   const [dueKmInput, setDueKmInput] = useState('');
@@ -153,11 +266,18 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
   const [logNextDue, setLogNextDue] = useState('');
   const [savingLog, setSavingLog] = useState(false);
 
-  // Garage Visit Modal
+  // Request Garage Visit Modal (linked to External Garages Directory + inline create)
   const [showGarageModal, setShowGarageModal] = useState(false);
   const [garageVehicleId, setGarageVehicleId] = useState('');
   const [garageDate, setGarageDate] = useState(getHarareTodayIso);
+  const [garageSelectionMode, setGarageSelectionMode] = useState<string>(''); // '' custom, '__NEW__' create, or numeric id
   const [garageWorkshop, setGarageWorkshop] = useState('');
+  const [newExtName, setNewExtName] = useState('');
+  const [newExtLocation, setNewExtLocation] = useState('');
+  const [newExtAddress, setNewExtAddress] = useState('');
+  const [newExtContactPerson, setNewExtContactPerson] = useState('');
+  const [newExtContactNumber, setNewExtContactNumber] = useState('');
+  const [newExtSpecialty, setNewExtSpecialty] = useState('');
   const [garageReason, setGarageReason] = useState('');
   const [garageOdometer, setGarageOdometer] = useState('');
   const [garageEstCost, setGarageEstCost] = useState('');
@@ -170,6 +290,19 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
   const [visitActualCost, setVisitActualCost] = useState('');
   const [visitNotesInput, setVisitNotesInput] = useState('');
   const [savingVisitStatus, setSavingVisitStatus] = useState(false);
+
+  // External Garage Directory Add/Edit Modal
+  const [showExtGarageModal, setShowExtGarageModal] = useState(false);
+  const [editingExtGarage, setEditingExtGarage] = useState<ExternalGarage | null>(null);
+  const [extName, setExtName] = useState('');
+  const [extLocation, setExtLocation] = useState('');
+  const [extAddress, setExtAddress] = useState('');
+  const [extContactPerson, setExtContactPerson] = useState('');
+  const [extContactNumber, setExtContactNumber] = useState('');
+  const [extSpecialty, setExtSpecialty] = useState('');
+  const [extNotes, setExtNotes] = useState('');
+  const [extActive, setExtActive] = useState(true);
+  const [savingExtGarage, setSavingExtGarage] = useState(false);
 
   // Parts & Service Kits Purchase Request Form Modal
   const [showPartsModal, setShowPartsModal] = useState(false);
@@ -188,6 +321,39 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
   const [partsQuotationFile, setPartsQuotationFile] = useState<string | null>(null);
   const [partsQuotationFilename, setPartsQuotationFilename] = useState('');
   const [savingParts, setSavingParts] = useState(false);
+
+  // Parts Inventory Add/Edit Modal
+  const [showInventoryModal, setShowInventoryModal] = useState(false);
+  const [editingInventory, setEditingInventory] = useState<PartsInventoryItem | null>(null);
+  const [invPartName, setInvPartName] = useState('');
+  const [invPartNumber, setInvPartNumber] = useState('');
+  const [invCategory, setInvCategory] = useState<PartsInventoryCategory>('ORDINARY_STOCK');
+  const [invVehicleId, setInvVehicleId] = useState('');
+  const [invQty, setInvQty] = useState('1');
+  const [invUnit, setInvUnit] = useState('pcs');
+  const [invUnitCost, setInvUnitCost] = useState('');
+  const [invSupplier, setInvSupplier] = useState('');
+  const [invSourceRequestId, setInvSourceRequestId] = useState<number | null>(null);
+  const [invNotes, setInvNotes] = useState('');
+  const [savingInventory, setSavingInventory] = useState(false);
+
+  // Vehicle Parts Tracking Modal
+  const [showTrackingModal, setShowTrackingModal] = useState(false);
+  const [trackVehicleId, setTrackVehicleId] = useState('');
+  const [trackInventoryPartId, setTrackInventoryPartId] = useState('');
+  const [trackPartName, setTrackPartName] = useState('');
+  const [trackInstalledDate, setTrackInstalledDate] = useState(getHarareTodayIso);
+  const [trackInstalledOdo, setTrackInstalledOdo] = useState('0');
+  const [trackIntervalKm, setTrackIntervalKm] = useState('10000');
+  const [trackDeductStock, setTrackDeductStock] = useState(false);
+  const [trackNotes, setTrackNotes] = useState('');
+  const [savingTracking, setSavingTracking] = useState(false);
+
+  // Replace Tracked Part Confirmation Modal
+  const [replacingPart, setReplacingPart] = useState<VehiclePartTrackingItem | null>(null);
+  const [replaceOdoInput, setReplaceOdoInput] = useState('');
+  const [replaceNotesInput, setReplaceNotesInput] = useState('');
+  const [savingReplace, setSavingReplace] = useState(false);
 
   // Admin Decision Modal (shared for Garage Visit & Parts Requests)
   const [decisionTarget, setDecisionTarget] = useState<
@@ -274,6 +440,40 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
   }, [loadData]);
 
   const activeVehicles = useMemo(() => vehicles.filter((v) => v.active), [vehicles]);
+  const externalGarages = useMemo(() => overview?.externalGarages ?? [], [overview]);
+  const activeExternalGarages = useMemo(
+    () => externalGarages.filter((g) => g.active),
+    [externalGarages]
+  );
+
+  const selectedDirectoryGarage = useMemo(() => {
+    const idNum = Number(garageSelectionMode);
+    if (!Number.isInteger(idNum) || idNum <= 0) return null;
+    return externalGarages.find((g) => g.id === idNum) ?? null;
+  }, [externalGarages, garageSelectionMode]);
+
+  const filteredExternalGarages = useMemo(() => {
+    const q = garageSearch.trim().toLowerCase();
+    if (!q) return externalGarages;
+    return externalGarages.filter((g) =>
+      [g.name, g.location, g.address, g.contact_person, g.contact_number, g.specialty]
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [externalGarages, garageSearch]);
+
+  const filteredInventory = useMemo(() => {
+    const list = overview?.partsInventory ?? [];
+    if (inventoryFilter === 'ALL') return list;
+    return list.filter((item) => item.category === inventoryFilter);
+  }, [overview, inventoryFilter]);
+
+  const filteredTracking = useMemo(() => {
+    const list = overview?.partsTracking ?? [];
+    if (trackingFilter === 'ALL') return list;
+    return list.filter((item) => item.status === 'ACTIVE');
+  }, [overview, trackingFilter]);
 
   const handleOpenDueEdit = (row: VehicleServiceDueSummary) => {
     setEditingDueVehicle(row);
@@ -348,9 +548,22 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
 
   const openCreateGarageModal = () => {
     const firstVeh = activeVehicles[0];
+    const firstGarage = activeExternalGarages[0];
     setGarageVehicleId(firstVeh ? String(firstVeh.id) : '');
     setGarageDate(getHarareTodayIso());
-    setGarageWorkshop('');
+    if (firstGarage) {
+      setGarageSelectionMode(String(firstGarage.id));
+      setGarageWorkshop(firstGarage.name);
+    } else {
+      setGarageSelectionMode('__NEW__');
+      setGarageWorkshop('');
+    }
+    setNewExtName('');
+    setNewExtLocation('');
+    setNewExtAddress('');
+    setNewExtContactPerson('');
+    setNewExtContactNumber('');
+    setNewExtSpecialty('');
     setGarageReason('');
     setGarageOdometer(firstVeh ? String(firstVeh.last_known_mileage) : '0');
     setGarageEstCost('');
@@ -364,24 +577,58 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
     setSavingGarage(true);
     setError(null);
     try {
-      const res = await api.createGarageVisit({
+      const payload: Parameters<typeof api.createGarageVisit>[0] = {
         vehicle_id: Number(garageVehicleId),
         visit_date: garageDate,
-        workshop_name: garageWorkshop.trim(),
         reason: garageReason.trim(),
         odometer_km: Number(garageOdometer),
         estimated_cost: garageEstCost.trim() === '' ? null : Number(garageEstCost),
         notes: garageNotes.trim(),
-      });
+      };
+
+      if (garageSelectionMode === '__NEW__') {
+        payload.new_garage = {
+          name: newExtName.trim(),
+          location: newExtLocation.trim(),
+          address: newExtAddress.trim(),
+          contact_person: newExtContactPerson.trim(),
+          contact_number: newExtContactNumber.trim(),
+          specialty: newExtSpecialty.trim(),
+        };
+      } else if (garageSelectionMode && Number(garageSelectionMode) > 0) {
+        payload.garage_id = Number(garageSelectionMode);
+        payload.workshop_name = garageWorkshop.trim();
+      } else {
+        payload.workshop_name = garageWorkshop.trim();
+      }
+
+      const res = await api.createGarageVisit(payload);
       setShowGarageModal(false);
       setNotice(
-        `Garage visit submitted for ${res.visit.reg_number} at ${res.visit.workshop_name}. Waiting for Admin approval.`
+        res.createdGarage
+          ? `Added "${res.createdGarage.name}" to External Garages Directory and submitted garage visit for ${res.visit.reg_number} (Pending Admin Approval).`
+          : `Garage visit submitted for ${res.visit.reg_number} at ${res.visit.workshop_name}. Waiting for Admin approval.`
       );
       await loadData();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not submit garage visit.');
     } finally {
       setSavingGarage(false);
+    }
+  };
+
+  const handleQuickVisitTransition = async (visit: GarageVisit, nextStatus: GarageVisitStatus) => {
+    setError(null);
+    try {
+      const res = await api.updateGarageVisitStatus(visit.id, { visit_status: nextStatus });
+      setNotice(
+        nextStatus === 'COMPLETED'
+          ? `${res.visit.reg_number} marked Done & Back to Office.`
+          : `${res.visit.reg_number} moved to Garage Service in Progress.`
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not update garage stage.');
     }
   };
 
@@ -397,12 +644,82 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
         notes: visitNotesInput.trim(),
       });
       setUpdatingVisit(null);
-      setNotice(`Updated garage visit for ${res.visit.reg_number} to ${res.visit.visit_status}.`);
+      setNotice(
+        res.visit.visit_status === 'COMPLETED'
+          ? `${res.visit.reg_number} marked Done & Back to Office.`
+          : `Updated garage visit for ${res.visit.reg_number} to ${res.visit.visit_status}.`
+      );
       await loadData();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not update garage visit status.');
     } finally {
       setSavingVisitStatus(false);
+    }
+  };
+
+  const openCreateExtGarageModal = () => {
+    setEditingExtGarage(null);
+    setExtName('');
+    setExtLocation('');
+    setExtAddress('');
+    setExtContactPerson('');
+    setExtContactNumber('');
+    setExtSpecialty('');
+    setExtNotes('');
+    setExtActive(true);
+    setError(null);
+    setShowExtGarageModal(true);
+  };
+
+  const openEditExtGarageModal = (garage: ExternalGarage) => {
+    setEditingExtGarage(garage);
+    setExtName(garage.name);
+    setExtLocation(garage.location);
+    setExtAddress(garage.address);
+    setExtContactPerson(garage.contact_person);
+    setExtContactNumber(garage.contact_number);
+    setExtSpecialty(garage.specialty);
+    setExtNotes(garage.notes);
+    setExtActive(garage.active);
+    setError(null);
+    setShowExtGarageModal(true);
+  };
+
+  const handleSaveExtGarage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingExtGarage(true);
+    setError(null);
+    try {
+      if (editingExtGarage) {
+        const res = await api.updateExternalGarage(editingExtGarage.id, {
+          name: extName.trim(),
+          location: extLocation.trim(),
+          address: extAddress.trim(),
+          contact_person: extContactPerson.trim(),
+          contact_number: extContactNumber.trim(),
+          specialty: extSpecialty.trim(),
+          notes: extNotes.trim(),
+          active: extActive,
+        });
+        setNotice(`Updated external garage "${res.garage.name}".`);
+      } else {
+        const res = await api.createExternalGarage({
+          name: extName.trim(),
+          location: extLocation.trim(),
+          address: extAddress.trim(),
+          contact_person: extContactPerson.trim(),
+          contact_number: extContactNumber.trim(),
+          specialty: extSpecialty.trim(),
+          notes: extNotes.trim(),
+        });
+        setNotice(`Added "${res.garage.name}" to External Garages Directory.`);
+      }
+      setShowExtGarageModal(false);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not save external garage.');
+    } finally {
+      setSavingExtGarage(false);
     }
   };
 
@@ -475,6 +792,169 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
     }
   };
 
+  const openCreateInventoryModal = (prefillReq?: PartsPurchaseRequest) => {
+    setEditingInventory(null);
+    if (prefillReq) {
+      setInvPartName(prefillReq.parts_required);
+      setInvPartNumber('');
+      setInvCategory('VEHICLE_SPECIFIC');
+      setInvVehicleId(String(prefillReq.vehicle_id));
+      setInvQty('1');
+      setInvUnit(prefillReq.is_full_service_kit ? 'kit' : 'pcs');
+      setInvUnitCost(String(prefillReq.estimated_amount));
+      setInvSupplier('');
+      setInvSourceRequestId(prefillReq.id);
+      setInvNotes(`From parts request #${prefillReq.id} (${prefillReq.reg_number})`);
+    } else {
+      setInvPartName('');
+      setInvPartNumber('');
+      setInvCategory('ORDINARY_STOCK');
+      setInvVehicleId('');
+      setInvQty('1');
+      setInvUnit('pcs');
+      setInvUnitCost('');
+      setInvSupplier('');
+      setInvSourceRequestId(null);
+      setInvNotes('');
+    }
+    setError(null);
+    setShowInventoryModal(true);
+  };
+
+  const openEditInventoryModal = (item: PartsInventoryItem) => {
+    setEditingInventory(item);
+    setInvPartName(item.part_name);
+    setInvPartNumber(item.part_number);
+    setInvCategory(item.category);
+    setInvVehicleId(item.vehicle_id ? String(item.vehicle_id) : '');
+    setInvQty(String(item.quantity_on_hand));
+    setInvUnit(item.unit || 'pcs');
+    setInvUnitCost(item.unit_cost !== null ? String(item.unit_cost) : '');
+    setInvSupplier(item.supplier);
+    setInvSourceRequestId(item.source_request_id);
+    setInvNotes(item.notes);
+    setError(null);
+    setShowInventoryModal(true);
+  };
+
+  const handleSaveInventory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingInventory(true);
+    setError(null);
+    try {
+      const payload = {
+        part_name: invPartName.trim(),
+        part_number: invPartNumber.trim(),
+        category: invCategory,
+        vehicle_id: invCategory === 'VEHICLE_SPECIFIC' && invVehicleId ? Number(invVehicleId) : null,
+        quantity_on_hand: Number(invQty),
+        unit: invUnit.trim() || 'pcs',
+        unit_cost: invUnitCost.trim() === '' ? null : Number(invUnitCost),
+        supplier: invSupplier.trim(),
+        source_request_id: invSourceRequestId,
+        notes: invNotes.trim(),
+      };
+      if (editingInventory) {
+        const res = await api.updatePartsInventoryItem(editingInventory.id, payload);
+        setNotice(`Updated stock part "${res.item.part_name}".`);
+      } else {
+        const res = await api.createPartsInventoryItem(payload);
+        setNotice(`Added "${res.item.part_name}" to Parts Inventory.`);
+      }
+      setShowInventoryModal(false);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not save inventory item.');
+    } finally {
+      setSavingInventory(false);
+    }
+  };
+
+  const handleAdjustStockQty = async (item: PartsInventoryItem, delta: number) => {
+    const nextQty = Math.max(0, item.quantity_on_hand + delta);
+    setError(null);
+    try {
+      await api.updatePartsInventoryItem(item.id, { quantity_on_hand: nextQty });
+      setNotice(`Updated stock for "${item.part_name}" to ${nextQty} ${item.unit}.`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not update stock quantity.');
+    }
+  };
+
+  const openTrackingModal = (prefillStock?: PartsInventoryItem) => {
+    const targetVeh =
+      (prefillStock?.vehicle_id
+        ? vehicles.find((v) => v.id === prefillStock.vehicle_id)
+        : undefined) ?? activeVehicles[0];
+    setTrackVehicleId(targetVeh ? String(targetVeh.id) : '');
+    setTrackInventoryPartId(prefillStock ? String(prefillStock.id) : '');
+    setTrackPartName(prefillStock ? prefillStock.part_name : '');
+    setTrackInstalledDate(getHarareTodayIso());
+    setTrackInstalledOdo(targetVeh ? String(targetVeh.last_known_mileage) : '0');
+    setTrackIntervalKm('10000');
+    setTrackDeductStock(Boolean(prefillStock && prefillStock.quantity_on_hand > 0));
+    setTrackNotes('');
+    setError(null);
+    setShowTrackingModal(true);
+  };
+
+  const handleCreateTracking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingTracking(true);
+    setError(null);
+    try {
+      const res = await api.createVehiclePartTracking({
+        vehicle_id: Number(trackVehicleId),
+        part_id: trackInventoryPartId ? Number(trackInventoryPartId) : null,
+        part_name: trackPartName.trim(),
+        installed_date: trackInstalledDate,
+        installed_odometer_km: Number(trackInstalledOdo),
+        service_interval_km: Number(trackIntervalKm),
+        notes: trackNotes.trim(),
+        deduct_stock: trackDeductStock,
+      });
+      setShowTrackingModal(false);
+      setNotice(
+        `Tracking "${res.tracking.part_name}" on ${res.tracking.reg_number} — replacement due at ${res.tracking.due_odometer_km.toLocaleString()} km.`
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not log part tracking entry.');
+    } finally {
+      setSavingTracking(false);
+    }
+  };
+
+  const openReplacePartModal = (item: VehiclePartTrackingItem) => {
+    setReplacingPart(item);
+    setReplaceOdoInput(String(item.current_mileage_km));
+    setReplaceNotesInput('');
+    setError(null);
+  };
+
+  const handleConfirmReplacePart = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!replacingPart) return;
+    setSavingReplace(true);
+    setError(null);
+    try {
+      const res = await api.markVehiclePartReplaced(replacingPart.id, {
+        replaced_odometer_km: Number(replaceOdoInput),
+        notes: replaceNotesInput.trim(),
+      });
+      setReplacingPart(null);
+      setNotice(
+        `Marked "${res.tracking.part_name}" on ${res.tracking.reg_number} as Replaced at ${Number(replaceOdoInput).toLocaleString()} km.`
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not mark part replaced.');
+    } finally {
+      setSavingReplace(false);
+    }
+  };
+
   const handleSubmitDecision = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!decisionTarget) return;
@@ -542,6 +1022,7 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
     const logs = overview?.maintenanceLogs ?? [];
     const visits = overview?.garageVisits ?? [];
     const parts = overview?.partsRequests ?? [];
+    const tracking = overview?.partsTracking ?? [];
 
     const serviceOverdueCount =
       serverSummary?.serviceOverdueCount ??
@@ -577,6 +1058,21 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
     const purchasedPartsCount =
       serverSummary?.purchasedPartsCount ?? parts.filter((p) => p.status === 'PURCHASED').length;
 
+    const partsTrackingOverdueCount =
+      serverSummary?.partsTrackingOverdueCount ??
+      tracking.filter((p) => p.status === 'ACTIVE' && p.due_state === 'OVERDUE').length;
+    const partsTrackingDueCount =
+      serverSummary?.partsTrackingDueCount ??
+      tracking.filter(
+        (p) => p.status === 'ACTIVE' && (p.due_state === 'OVERDUE' || p.due_state === 'DUE_SOON')
+      ).length;
+
+    const externalGaragesCount =
+      serverSummary?.externalGaragesCount ?? (overview?.externalGarages?.length ?? 0);
+    const ordinaryPartsStockCount =
+      serverSummary?.ordinaryPartsStockCount ??
+      (overview?.partsInventory?.filter((i) => i.category === 'ORDINARY_STOCK').length ?? 0);
+
     const totalLogs = serverSummary?.totalLogs ?? logs.length;
     const serviceLogsCount =
       serverSummary?.serviceLogsCount ?? logs.filter((l) => l.record_type === 'SERVICE').length;
@@ -592,9 +1088,13 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
       approvedGarageCount,
       inGarageCount,
       completedGarageCount,
+      externalGaragesCount,
       pendingPartsAuthorizations,
       approvedPartsCount,
       purchasedPartsCount,
+      ordinaryPartsStockCount,
+      partsTrackingOverdueCount,
+      partsTrackingDueCount,
       serviceDueSoonOrOverdueCount,
       serviceOverdueCount,
       serviceDueSoonCount,
@@ -606,11 +1106,11 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="font-display text-2xl font-bold text-blue-950">
+          <h1 className="page-heading-fluid font-bold text-blue-950">
             Fleet Maintenance Dashboard
           </h1>
           <p className="mt-1 text-base text-slate-600">
-            Vehicle mechanical &amp; service history, garage visits, parts &amp; service kit requests, and next service dues in km.
+            Service dues, external garages directory, garage repair workflow, parts inventory, and live part mileage tracking.
           </p>
         </div>
 
@@ -631,7 +1131,15 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
                 className="cyan-glow-outline inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-blue-200 bg-white px-4 text-sm font-semibold text-blue-900"
               >
                 <Car className="h-4 w-4 text-blue-600" aria-hidden="true" />
-                <span>Garage Visit</span>
+                <span>Request Garage Visit</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openTrackingModal()}
+                className="cyan-glow-outline inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-blue-200 bg-white px-4 text-sm font-semibold text-blue-900"
+              >
+                <TimerReset className="h-4 w-4 text-cyan-700" aria-hidden="true" />
+                <span>Track Vehicle Part</span>
               </button>
               <button
                 type="button"
@@ -653,8 +1161,35 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
         >
           <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-blue-700" aria-hidden="true" />
           <div>
-            <span className="font-semibold">Read-Only Maintenance View:</span> Mechanical history, garage visits, parts requests, and service due mileages are maintained by the Fleet Manager / Supervisor and authorized by the Administrator.
+            <span className="font-semibold">Read-Only Maintenance View:</span> External garages, garage visits, parts inventory, parts tracking, and service due mileages are maintained by the Fleet Manager / Supervisor and authorized by the Administrator.
           </div>
+        </div>
+      )}
+
+      {summary.partsTrackingOverdueCount > 0 && (
+        <div
+          role="alert"
+          className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-red-300 bg-red-50/90 p-4 text-sm text-red-950"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-700" aria-hidden="true" />
+            <div>
+              <div className="font-bold">
+                {summary.partsTrackingOverdueCount} Tracked Vehicle{' '}
+                {summary.partsTrackingOverdueCount === 1 ? 'Part Has' : 'Parts Have'} Reached Replacement Mileage
+              </div>
+              <p className="text-xs sm:text-sm text-red-900 mt-0.5">
+                Administrator alerts are sent automatically when a vehicle&apos;s mileage reaches the logged part change threshold. Review Vehicle Parts Tracking to replace due components.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('parts-tracking')}
+            className="min-h-[40px] rounded-xl border border-red-300 bg-white px-4 text-xs font-bold text-red-800 hover:bg-red-100 shrink-0"
+          >
+            View Parts Tracking &rarr;
+          </button>
         </div>
       )}
 
@@ -704,19 +1239,19 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
 
         <button
           type="button"
-          onClick={() => setActiveTab('service-dues')}
-          className="text-left rounded-2xl border border-blue-200/80 bg-white p-4 shadow-xs transition-all cyan-glow-card"
+          onClick={() => setActiveTab('vehicles-in-garages')}
+          className={`text-left rounded-2xl border bg-white p-4 shadow-xs transition-all cyan-glow-card ${
+            activeTab === 'vehicles-in-garages'
+              ? 'border-cyan-400 ring-1 ring-cyan-300'
+              : 'border-blue-200/80'
+          }`}
         >
-          <div className="text-xs font-medium text-slate-500">Grounded Vehicles</div>
-          <div
-            className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
-              summary.groundedVehiclesCount > 0 ? 'text-red-700' : 'text-blue-950'
-            }`}
-          >
-            {summary.groundedVehiclesCount}
+          <div className="text-xs font-medium text-slate-500">Vehicles in Garage</div>
+          <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-cyan-700">
+            {summary.inGarageCount}
           </div>
           <div className="mt-1 text-[11px] font-medium text-slate-500">
-            {summary.groundedVehiclesCount > 0 ? 'Held from dispatch' : 'All fleet clear'}
+            {summary.externalGaragesCount} external garages listed
           </div>
         </button>
 
@@ -736,21 +1271,7 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
             {summary.pendingGarageApprovals}
           </div>
           <div className="mt-1 text-[11px] font-medium text-slate-500">
-            {summary.approvedGarageCount} approved · {summary.completedGarageCount} completed
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('garage')}
-          className="text-left rounded-2xl border border-blue-200/80 bg-white p-4 shadow-xs transition-all cyan-glow-card"
-        >
-          <div className="text-xs font-medium text-slate-500">Vehicles in Garage</div>
-          <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-cyan-700">
-            {summary.inGarageCount}
-          </div>
-          <div className="mt-1 text-[11px] font-medium text-slate-500">
-            {summary.approvedGarageCount} total authorized
+            {summary.approvedGarageCount} approved · {summary.completedGarageCount} back
           </div>
         </button>
 
@@ -776,30 +1297,86 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
 
         <button
           type="button"
-          onClick={() => setActiveTab('history')}
+          onClick={() => setActiveTab('parts-inventory')}
           className={`text-left rounded-2xl border bg-white p-4 shadow-xs transition-all cyan-glow-card ${
-            activeTab === 'history' ? 'border-cyan-400 ring-1 ring-cyan-300' : 'border-blue-200/80'
+            activeTab === 'parts-inventory'
+              ? 'border-cyan-400 ring-1 ring-cyan-300'
+              : 'border-blue-200/80'
           }`}
         >
-          <div className="text-xs font-medium text-slate-500">Logged Services</div>
+          <div className="text-xs font-medium text-slate-500">Parts Inventory</div>
           <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-blue-950">
-            {summary.totalLogs}
+            {overview?.partsInventory?.length ?? 0}
           </div>
           <div className="mt-1 text-[11px] font-medium text-slate-500">
-            {summary.serviceLogsCount} service · {summary.mechanicalLogsCount} mechanical
+            {summary.ordinaryPartsStockCount} stock · {overview?.partsRequests?.length ?? 0} requested
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('parts-tracking')}
+          className={`text-left rounded-2xl border bg-white p-4 shadow-xs transition-all cyan-glow-card ${
+            activeTab === 'parts-tracking'
+              ? 'border-cyan-400 ring-1 ring-cyan-300'
+              : 'border-blue-200/80'
+          }`}
+        >
+          <div className="text-xs font-medium text-slate-500">Parts Mileage Alerts</div>
+          <div
+            className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
+              summary.partsTrackingOverdueCount > 0
+                ? 'text-red-700'
+                : summary.partsTrackingDueCount > 0
+                  ? 'text-amber-700'
+                  : 'text-blue-950'
+            }`}
+          >
+            {summary.partsTrackingDueCount}
+          </div>
+          <div className="mt-1 text-[11px] font-medium text-slate-500">
+            {summary.partsTrackingOverdueCount} overdue · {overview?.partsTracking?.length ?? 0} tracked
           </div>
         </button>
       </div>
 
       {/* Filter & Sub-tab Controls */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-blue-200/80 bg-white p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 rounded-2xl border border-blue-200/80 bg-white p-4 shadow-xs lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap gap-2">
           {(
             [
               { id: 'service-dues', label: 'Next Service Dues (km)', icon: Gauge },
-              { id: 'history', label: 'Mechanical & Service History', icon: Wrench },
-              { id: 'garage', label: 'Garage Visits', icon: Car },
-              { id: 'parts', label: 'Parts & Service Kits', icon: Package },
+              {
+                id: 'vehicles-in-garages',
+                label: `Vehicles in Garages (${overview?.vehiclesInGarages?.length ?? 0})`,
+                icon: Car,
+              },
+              {
+                id: 'external-garages',
+                label: `External Garages (${overview?.externalGarages?.length ?? 0})`,
+                icon: Building2,
+              },
+              {
+                id: 'garage',
+                label: `Garage Visits (${overview?.garageVisits?.length ?? 0})`,
+                icon: Wrench,
+              },
+              {
+                id: 'parts',
+                label: `Parts Requests (${overview?.partsRequests?.length ?? 0})`,
+                icon: Package,
+              },
+              {
+                id: 'parts-inventory',
+                label: 'Parts Inventory',
+                icon: ClipboardCheck,
+              },
+              {
+                id: 'parts-tracking',
+                label: 'Vehicle Parts Tracking',
+                icon: TimerReset,
+              },
+              { id: 'history', label: 'Service History', icon: FileText },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -809,7 +1386,7 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl border px-3.5 text-sm font-semibold transition-all ${
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs sm:text-sm font-semibold transition-all ${
                   active
                     ? 'cyan-glow-active'
                     : 'cyan-glow-outline border-blue-200 bg-white text-blue-900'
@@ -822,7 +1399,7 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
           })}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <label htmlFor="maint-veh-filter" className="text-xs font-semibold text-slate-500">
             Vehicle:
           </label>
@@ -830,7 +1407,7 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
             id="maint-veh-filter"
             value={vehicleFilter}
             onChange={(e) => setVehicleFilter(e.target.value)}
-            className="cyan-glow-input min-h-[42px] rounded-xl border border-blue-200 bg-white px-3 text-sm text-blue-950"
+            className="cyan-glow-input min-h-[40px] rounded-xl border border-blue-200 bg-white px-3 text-sm text-blue-950"
           >
             <option value="">All Vehicles</option>
             {vehicles.map((v) => (
@@ -948,69 +1525,110 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
             </div>
           )}
 
-          {/* TAB 2: MECHANICAL & SERVICE HISTORY */}
-          {activeTab === 'history' && (
+          {/* TAB 2: VEHICLES CURRENTLY IN GARAGES */}
+          {activeTab === 'vehicles-in-garages' && (
             <div className="overflow-hidden rounded-2xl border border-blue-200/80 bg-white shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-100 bg-blue-50/40 px-5 py-3.5">
-                <h2 className="text-base font-bold text-blue-950">
-                  Mechanical &amp; Service History ({overview?.maintenanceLogs.length ?? 0})
-                </h2>
+                <div>
+                  <h2 className="text-base font-bold text-blue-950">
+                    Vehicles Currently in Garages ({overview?.vehiclesInGarages?.length ?? 0})
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Active approved garage repairs showing the assigned garage, contact person, and type of maintenance being performed.
+                  </p>
+                </div>
                 {canMaintain && (
                   <button
                     type="button"
-                    onClick={openCreateLogModal}
+                    onClick={openCreateGarageModal}
                     className="cyan-glow-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold"
                   >
                     <Plus className="h-4 w-4" aria-hidden="true" />
-                    <span>Add History Entry</span>
+                    <span>Request Garage Visit</span>
                   </button>
                 )}
               </div>
 
-              {(overview?.maintenanceLogs.length ?? 0) === 0 ? (
+              {(overview?.vehiclesInGarages?.length ?? 0) === 0 ? (
                 <div className="p-6 text-sm text-slate-600">
-                  No mechanical or service logs recorded yet.
+                  No vehicles are currently checked into an external garage. Once a garage visit is Approved by Admin and moved to &quot;Garage Service in Progress&quot;, it appears here.
                 </div>
               ) : (
                 <div className="divide-y divide-blue-100">
-                  {(overview?.maintenanceLogs ?? []).map((log) => (
-                    <div key={log.id} className="p-4 sm:px-5 space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
+                  {(overview?.vehiclesInGarages ?? []).map((visit) => (
+                    <div
+                      key={visit.id}
+                      className="p-4 sm:px-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
+                    >
+                      <div className="space-y-1.5 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`rounded px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide ${
-                              log.record_type === 'SERVICE'
-                                ? 'bg-cyan-100 text-cyan-900'
-                                : 'bg-blue-100 text-blue-900'
-                            }`}
+                          <button
+                            type="button"
+                            onClick={() => onOpenVehicle?.(visit.vehicle_id)}
+                            className="font-mono font-bold text-blue-950 hover:text-cyan-700"
                           >
-                            {log.record_type}
+                            {visit.reg_number}
+                          </button>
+                          <span className="text-sm text-slate-600">{visit.make_model}</span>
+                          <span className="rounded-md border border-cyan-300 bg-cyan-50 px-2 py-0.5 text-xs font-semibold text-blue-950">
+                            Garage Service in Progress
                           </span>
-                          <span className="font-mono font-bold text-blue-950">{log.reg_number}</span>
-                          <span className="text-sm text-slate-600">{log.make_model}</span>
                         </div>
-                        <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-slate-600">
-                          <span>{log.service_date}</span>
-                          <span>{log.odometer_km.toLocaleString()} km</span>
-                          {log.cost !== null && (
-                            <span className="font-semibold text-blue-950">
-                              ${log.cost.toFixed(2)}
+                        <div className="text-sm font-semibold text-blue-950">
+                          Maintenance Type: {visit.reason}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                          <span className="inline-flex items-center gap-1 font-semibold text-blue-900">
+                            <Building2 className="h-3.5 w-3.5 text-cyan-600" aria-hidden="true" />
+                            <span>{visit.garage_name || visit.workshop_name}</span>
+                          </span>
+                          {visit.garage_location && (
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                              <span>{visit.garage_location}</span>
                             </span>
+                          )}
+                          {visit.garage_contact_person && (
+                            <span className="inline-flex items-center gap-1">
+                              <User className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                              <span>{visit.garage_contact_person}</span>
+                            </span>
+                          )}
+                          {visit.garage_contact_number && (
+                            <span className="inline-flex items-center gap-1 font-mono">
+                              <Phone className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                              <span>{visit.garage_contact_number}</span>
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs font-mono tabular-nums text-slate-500 flex flex-wrap gap-x-3 gap-y-1">
+                          <span>Visit Date: {visit.visit_date}</span>
+                          <span>Odometer: {visit.odometer_km.toLocaleString()} km</span>
+                          {visit.estimated_cost !== null && (
+                            <span>Est. Cost: ${visit.estimated_cost.toFixed(2)}</span>
                           )}
                         </div>
                       </div>
 
-                      <div className="text-sm font-semibold text-blue-950">{log.summary}</div>
-                      {log.details && <p className="text-sm text-slate-700">{log.details}</p>}
-                      <div className="text-xs text-slate-500 flex flex-wrap gap-x-3 gap-y-1">
-                        {log.workshop_name && <span>Workshop: {log.workshop_name}</span>}
-                        {log.next_service_due_km !== null && (
-                          <span>
-                            Next service set: {log.next_service_due_km.toLocaleString()} km
-                          </span>
-                        )}
-                        {log.created_by_name && <span>Logged by: {log.created_by_name}</span>}
-                      </div>
+                      {canMaintain && (
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUpdatingVisit(visit);
+                              setVisitStatusInput('COMPLETED');
+                              setVisitActualCost(
+                                visit.actual_cost !== null ? String(visit.actual_cost) : ''
+                              );
+                              setVisitNotesInput(visit.notes);
+                            }}
+                            className="cyan-glow-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Done &amp; Back to Office</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1018,12 +1636,123 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
             </div>
           )}
 
-          {/* TAB 3: GARAGE VISITS */}
+          {/* TAB 3: EXTERNAL GARAGES DIRECTORY */}
+          {activeTab === 'external-garages' && (
+            <div className="overflow-hidden rounded-2xl border border-blue-200/80 bg-white shadow-xs">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-blue-100 bg-blue-50/40 px-5 py-3.5">
+                <div>
+                  <h2 className="text-base font-bold text-blue-950">
+                    External Garages Directory ({filteredExternalGarages.length})
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Approved service workshops, addresses, contact persons, phone numbers, and locations linked to Garage Visit requests.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search
+                      className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={garageSearch}
+                      onChange={(e) => setGarageSearch(e.target.value)}
+                      placeholder="Search garages..."
+                      className="cyan-glow-input min-h-[38px] rounded-xl border border-blue-200 bg-white pl-9 pr-3 text-xs text-blue-950"
+                    />
+                  </div>
+                  {canMaintain && (
+                    <button
+                      type="button"
+                      onClick={openCreateExtGarageModal}
+                      className="cyan-glow-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold"
+                    >
+                      <Plus className="h-4 w-4" aria-hidden="true" />
+                      <span>Add External Garage</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {filteredExternalGarages.length === 0 ? (
+                <div className="p-6 text-sm text-slate-600">
+                  {externalGarages.length === 0
+                    ? 'No external garages recorded yet. Add your company garages here or directly when requesting a garage visit.'
+                    : 'No external garages match your search.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-blue-100">
+                  {filteredExternalGarages.map((g) => (
+                    <div
+                      key={g.id}
+                      className="p-4 sm:px-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
+                    >
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-base text-blue-950">{g.name}</span>
+                          {g.specialty && (
+                            <span className="rounded border border-cyan-200 bg-cyan-50 px-2 py-0.5 text-[11px] font-semibold text-blue-950">
+                              {g.specialty}
+                            </span>
+                          )}
+                          {!g.active && (
+                            <span className="rounded border border-slate-300 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                              Inactive
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">
+                          {g.location && (
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin className="h-3.5 w-3.5 text-cyan-600" aria-hidden="true" />
+                              <span>{g.location}</span>
+                            </span>
+                          )}
+                          {g.address && <span>Address: {g.address}</span>}
+                        </div>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-700">
+                          {g.contact_person && (
+                            <span className="inline-flex items-center gap-1">
+                              <User className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                              <span>Contact: {g.contact_person}</span>
+                            </span>
+                          )}
+                          {g.contact_number && (
+                            <span className="inline-flex items-center gap-1 font-mono">
+                              <Phone className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                              <span>{g.contact_number}</span>
+                            </span>
+                          )}
+                        </div>
+                        {g.notes && <p className="text-xs text-slate-500">{g.notes}</p>}
+                      </div>
+
+                      {canMaintain && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEditExtGarageModal(g)}
+                            className="cyan-glow-outline inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 text-xs font-semibold text-blue-900"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Edit</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 4: GARAGE VISITS & WORKFLOW STAGES */}
           {activeTab === 'garage' && (
             <div className="overflow-hidden rounded-2xl border border-blue-200/80 bg-white shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-100 bg-blue-50/40 px-5 py-3.5">
                 <h2 className="text-base font-bold text-blue-950">
-                  Garage Visits ({overview?.garageVisits.length ?? 0})
+                  Garage Visits &amp; Workflow Stages ({overview?.garageVisits.length ?? 0})
                 </h2>
                 {canMaintain && (
                   <button
@@ -1041,96 +1770,143 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
                 <div className="p-6 text-sm text-slate-600">No garage visits recorded yet.</div>
               ) : (
                 <div className="divide-y divide-blue-100">
-                  {(overview?.garageVisits ?? []).map((visit) => (
-                    <div
-                      key={visit.id}
-                      className="p-4 sm:px-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
-                    >
-                      <div className="space-y-1.5 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono font-bold text-blue-950">
-                            {visit.reg_number}
-                          </span>
-                          <span className="text-sm text-slate-600">{visit.make_model}</span>
-                          <ApprovalStatusBadge status={visit.approval_status} />
-                          <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-900">
-                            {visit.visit_status.replace('_', ' ')}
-                          </span>
-                        </div>
-                        <div className="text-sm font-semibold text-blue-950">
-                          {visit.workshop_name} — {visit.reason}
-                        </div>
-                        <div className="text-xs font-mono tabular-nums text-slate-600 flex flex-wrap gap-x-3 gap-y-1">
-                          <span>Date: {visit.visit_date}</span>
-                          <span>Odometer: {visit.odometer_km.toLocaleString()} km</span>
-                          {visit.estimated_cost !== null && (
-                            <span>Est: ${visit.estimated_cost.toFixed(2)}</span>
+                  {(overview?.garageVisits ?? []).map((visit) => {
+                    const stage = deriveStageClient(visit);
+                    return (
+                      <div
+                        key={visit.id}
+                        className="p-4 sm:px-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
+                      >
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onOpenVehicle?.(visit.vehicle_id)}
+                              className="font-mono font-bold text-blue-950 hover:text-cyan-700"
+                            >
+                              {visit.reg_number}
+                            </button>
+                            <span className="text-sm text-slate-600">{visit.make_model}</span>
+                            <ApprovalStatusBadge status={visit.approval_status} />
+                          </div>
+                          <div className="text-sm font-semibold text-blue-950">
+                            {visit.garage_name || visit.workshop_name} — {visit.reason}
+                          </div>
+                          {(visit.garage_location || visit.garage_contact_number) && (
+                            <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600">
+                              {visit.garage_location && <span>Location: {visit.garage_location}</span>}
+                              {visit.garage_contact_person && (
+                                <span>Contact: {visit.garage_contact_person}</span>
+                              )}
+                              {visit.garage_contact_number && (
+                                <span className="font-mono">{visit.garage_contact_number}</span>
+                              )}
+                            </div>
                           )}
-                          {visit.actual_cost !== null && (
-                            <span>Actual: ${visit.actual_cost.toFixed(2)}</span>
+                          <div className="text-xs font-mono tabular-nums text-slate-600 flex flex-wrap gap-x-3 gap-y-1">
+                            <span>Date: {visit.visit_date}</span>
+                            <span>Odometer: {visit.odometer_km.toLocaleString()} km</span>
+                            {visit.estimated_cost !== null && (
+                              <span>Est: ${visit.estimated_cost.toFixed(2)}</span>
+                            )}
+                            {visit.actual_cost !== null && (
+                              <span>Actual: ${visit.actual_cost.toFixed(2)}</span>
+                            )}
+                          </div>
+                          <GarageStageStepper stage={stage} />
+                          {visit.notes && <p className="text-xs text-slate-600">{visit.notes}</p>}
+                          {visit.approval_notes && (
+                            <p className="text-xs font-medium text-blue-900">
+                              Admin note: {visit.approval_notes}
+                            </p>
                           )}
                         </div>
-                        {visit.notes && <p className="text-xs text-slate-600">{visit.notes}</p>}
-                        {visit.approval_notes && (
-                          <p className="text-xs font-medium text-blue-900">
-                            Admin note: {visit.approval_notes}
-                          </p>
-                        )}
-                      </div>
 
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        {isAdmin && visit.approval_status === 'PENDING_APPROVAL' && (
-                          <>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {isAdmin && visit.approval_status === 'PENDING_APPROVAL' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDecisionTarget({ kind: 'garage', visit, decision: 'APPROVED' });
+                                  setDecisionNotes('');
+                                }}
+                                className="cyan-glow-btn min-h-[38px] rounded-lg px-3 text-xs font-semibold"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDecisionTarget({ kind: 'garage', visit, decision: 'REJECTED' });
+                                  setDecisionNotes('');
+                                }}
+                                className="min-h-[38px] rounded-lg border border-red-300 bg-white px-3 text-xs font-semibold text-red-700 hover:bg-red-50"
+                              >
+                                Reject
+                              </button>
+                            </>
+                          )}
+
+                          {canMaintain &&
+                            visit.approval_status === 'APPROVED' &&
+                            visit.visit_status === 'SCHEDULED' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleQuickVisitTransition(visit, 'IN_GARAGE')}
+                                className="cyan-glow-btn min-h-[38px] rounded-lg px-3 text-xs font-semibold"
+                              >
+                                Start Garage Service
+                              </button>
+                            )}
+
+                          {canMaintain &&
+                            visit.approval_status === 'APPROVED' &&
+                            visit.visit_status === 'IN_GARAGE' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setUpdatingVisit(visit);
+                                  setVisitStatusInput('COMPLETED');
+                                  setVisitActualCost(
+                                    visit.actual_cost !== null ? String(visit.actual_cost) : ''
+                                  );
+                                  setVisitNotesInput(visit.notes);
+                                }}
+                                className="cyan-glow-btn min-h-[38px] rounded-lg px-3 text-xs font-semibold"
+                              >
+                                Done &amp; Back to Office
+                              </button>
+                            )}
+
+                          {canMaintain && visit.approval_status === 'APPROVED' && (
                             <button
                               type="button"
                               onClick={() => {
-                                setDecisionTarget({ kind: 'garage', visit, decision: 'APPROVED' });
-                                setDecisionNotes('');
+                                setUpdatingVisit(visit);
+                                setVisitStatusInput(
+                                  visit.visit_status === 'SCHEDULED' ? 'IN_GARAGE' : 'COMPLETED'
+                                );
+                                setVisitActualCost(
+                                  visit.actual_cost !== null ? String(visit.actual_cost) : ''
+                                );
+                                setVisitNotesInput(visit.notes);
                               }}
-                              className="cyan-glow-btn min-h-[38px] rounded-lg px-3 text-xs font-semibold"
+                              className="cyan-glow-outline min-h-[38px] rounded-lg border border-blue-200 bg-white px-3 text-xs font-semibold text-blue-900"
                             >
-                              Approve
+                              Update Stage
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDecisionTarget({ kind: 'garage', visit, decision: 'REJECTED' });
-                                setDecisionNotes('');
-                              }}
-                              className="min-h-[38px] rounded-lg border border-red-300 bg-white px-3 text-xs font-semibold text-red-700 hover:bg-red-50"
-                            >
-                              Reject
-                            </button>
-                          </>
-                        )}
-
-                        {canMaintain && visit.approval_status === 'APPROVED' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setUpdatingVisit(visit);
-                              setVisitStatusInput(
-                                visit.visit_status === 'SCHEDULED' ? 'IN_GARAGE' : 'COMPLETED'
-                              );
-                              setVisitActualCost(
-                                visit.actual_cost !== null ? String(visit.actual_cost) : ''
-                              );
-                              setVisitNotesInput(visit.notes);
-                            }}
-                            className="cyan-glow-outline min-h-[38px] rounded-lg border border-blue-200 bg-white px-3 text-xs font-semibold text-blue-900"
-                          >
-                            Update Status
-                          </button>
-                        )}
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
           )}
 
-          {/* TAB 4: PARTS & SERVICE KITS PURCHASES */}
+          {/* TAB 5: PARTS & SERVICE KITS PURCHASE REQUESTS */}
           {activeTab === 'parts' && (
             <div className="overflow-hidden rounded-2xl border border-blue-200/80 bg-white shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-100 bg-blue-50/40 px-5 py-3.5">
@@ -1251,6 +2027,470 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
                             <span>Mark Purchased</span>
                           </button>
                         )}
+
+                        {canMaintain &&
+                          (req.status === 'APPROVED' || req.status === 'PURCHASED') && (
+                            <button
+                              type="button"
+                              onClick={() => openCreateInventoryModal(req)}
+                              className="cyan-glow-outline inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 text-xs font-semibold text-blue-900"
+                            >
+                              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Add to Inventory</span>
+                            </button>
+                          )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 6: PARTS INVENTORY (ALL REQUESTED PARTS PER VEHICLE + ORDINARY STOCK INVENTORY) */}
+          {activeTab === 'parts-inventory' && (
+            <div className="space-y-6">
+              {/* Stock Parts Inventory */}
+              <div className="overflow-hidden rounded-2xl border border-blue-200/80 bg-white shadow-xs">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-blue-100 bg-blue-50/40 px-5 py-3.5">
+                  <div>
+                    <h2 className="text-base font-bold text-blue-950">
+                      Parts Stock Inventory ({filteredInventory.length})
+                    </h2>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      General workshop consumables, service kits, and purchased parts stocked for fleet maintenance.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Filter inventory category"
+                      value={inventoryFilter}
+                      onChange={(e) =>
+                        setInventoryFilter(e.target.value as 'ALL' | PartsInventoryCategory)
+                      }
+                      className="cyan-glow-input min-h-[38px] rounded-xl border border-blue-200 bg-white px-3 text-xs text-blue-950"
+                    >
+                      <option value="ALL">All Categories</option>
+                      <option value="ORDINARY_STOCK">Ordinary Stock</option>
+                      <option value="VEHICLE_SPECIFIC">Vehicle-Specific Stock</option>
+                    </select>
+                    {canMaintain && (
+                      <button
+                        type="button"
+                        onClick={() => openCreateInventoryModal()}
+                        className="cyan-glow-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold"
+                      >
+                        <Plus className="h-4 w-4" aria-hidden="true" />
+                        <span>Add Stock Part</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {filteredInventory.length === 0 ? (
+                  <div className="p-6 text-sm text-slate-600">
+                    No inventory items recorded in this category yet.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className="border-b border-blue-100 bg-blue-50/60 text-xs font-semibold text-blue-900">
+                          <th className="py-3 px-4">Part / Item</th>
+                          <th className="py-3 px-4">Category</th>
+                          <th className="py-3 px-4">Vehicle / Supplier</th>
+                          <th className="py-3 px-4 text-right">Qty on Hand</th>
+                          <th className="py-3 px-4 text-right">Unit Cost</th>
+                          {canMaintain && <th className="py-3 px-4 text-right">Actions</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-blue-100">
+                        {filteredInventory.map((item) => (
+                          <tr key={item.id} className="hover:bg-cyan-50/35">
+                            <td className="py-3 px-4">
+                              <div className="font-semibold text-blue-950">{item.part_name}</div>
+                              <div className="text-xs font-mono text-slate-500">
+                                {item.part_number ? `#${item.part_number}` : 'No part code'}
+                                {item.notes ? ` · ${item.notes}` : ''}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4">
+                              <span
+                                className={`rounded border px-2 py-0.5 text-[11px] font-semibold ${
+                                  item.category === 'ORDINARY_STOCK'
+                                    ? 'border-blue-200 bg-blue-50 text-blue-900'
+                                    : 'border-cyan-200 bg-cyan-50 text-cyan-900'
+                                }`}
+                              >
+                                {item.category === 'ORDINARY_STOCK'
+                                  ? 'Ordinary Stock'
+                                  : 'Vehicle-Specific'}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 text-xs text-slate-600">
+                              {item.reg_number ? (
+                                <span className="font-mono font-semibold text-blue-950">
+                                  {item.reg_number}
+                                </span>
+                              ) : (
+                                <span>General Fleet</span>
+                              )}
+                              {item.supplier && <div>Supplier: {item.supplier}</div>}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-blue-950">
+                              <span className={item.quantity_on_hand === 0 ? 'text-red-700' : ''}>
+                                {item.quantity_on_hand} {item.unit}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
+                              {item.unit_cost !== null ? `$${item.unit_cost.toFixed(2)}` : '—'}
+                            </td>
+                            {canMaintain && (
+                              <td className="py-2 px-4 text-right">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    aria-label={`Decrease quantity for ${item.part_name}`}
+                                    disabled={item.quantity_on_hand <= 0}
+                                    onClick={() => void handleAdjustStockQty(item, -1)}
+                                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-blue-200 bg-white text-blue-900 disabled:opacity-40"
+                                  >
+                                    <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`Increase quantity for ${item.part_name}`}
+                                    onClick={() => void handleAdjustStockQty(item, 1)}
+                                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-blue-200 bg-white text-blue-900"
+                                  >
+                                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openTrackingModal(item)}
+                                    className="cyan-glow-outline min-h-[32px] rounded-lg border border-cyan-300 bg-cyan-50/70 px-2.5 text-xs font-semibold text-blue-950"
+                                  >
+                                    Fit to Vehicle
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditInventoryModal(item)}
+                                    className="cyan-glow-outline min-h-[32px] rounded-lg border border-blue-200 bg-white px-2.5 text-xs font-semibold text-blue-900"
+                                  >
+                                    Edit
+                                  </button>
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* All Requested Parts Per Vehicle */}
+              <div className="overflow-hidden rounded-2xl border border-blue-200/80 bg-white shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-100 bg-blue-50/40 px-5 py-3.5">
+                  <div>
+                    <h2 className="text-base font-bold text-blue-950">
+                      Requested Parts &amp; Service Kits per Vehicle ({overview?.partsRequests?.length ?? 0})
+                    </h2>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Complete register of parts requested via the Parts &amp; Service Kits Purchase Request Form.
+                    </p>
+                  </div>
+                </div>
+
+                {(overview?.partsRequests?.length ?? 0) === 0 ? (
+                  <div className="p-6 text-sm text-slate-600">
+                    No parts purchase requests have been submitted yet.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className="border-b border-blue-100 bg-blue-50/60 text-xs font-semibold text-blue-900">
+                          <th className="py-3 px-4">Vehicle</th>
+                          <th className="py-3 px-4">Parts / Kit Requested</th>
+                          <th className="py-3 px-4">Request Date</th>
+                          <th className="py-3 px-4 text-right">Est. Amount</th>
+                          <th className="py-3 px-4">Status</th>
+                          {canMaintain && <th className="py-3 px-4 text-right">Stock</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-blue-100">
+                        {(overview?.partsRequests ?? []).map((req) => (
+                          <tr key={req.id} className="hover:bg-cyan-50/35">
+                            <td className="py-3 px-4">
+                              <div className="font-mono font-bold text-blue-950">{req.reg_number}</div>
+                              <div className="text-xs text-slate-600">{req.make_model}</div>
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="font-medium text-blue-950">{req.parts_required}</div>
+                              {req.is_full_service_kit && (
+                                <span className="mt-1 inline-block rounded bg-cyan-100 px-2 py-0.5 text-[11px] font-bold text-cyan-900">
+                                  Full Service Kit
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 font-mono tabular-nums text-xs text-slate-600">
+                              {req.request_date}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-blue-950">
+                              ${req.estimated_amount.toFixed(2)}
+                            </td>
+                            <td className="py-3 px-4">
+                              <ApprovalStatusBadge status={req.status} />
+                            </td>
+                            {canMaintain && (
+                              <td className="py-2 px-4 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => openCreateInventoryModal(req)}
+                                  className="cyan-glow-outline min-h-[34px] rounded-lg border border-blue-200 bg-white px-2.5 text-xs font-semibold text-blue-900"
+                                >
+                                  Stock Part
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 7: VEHICLE PARTS TRACKING & AUTO MILEAGE COUNTDOWN */}
+          {activeTab === 'parts-tracking' && (
+            <div className="overflow-hidden rounded-2xl border border-blue-200/80 bg-white shadow-xs">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-blue-100 bg-blue-50/40 px-5 py-3.5">
+                <div>
+                  <h2 className="text-base font-bold text-blue-950">
+                    Vehicle Parts Tracking &amp; Mileage Countdown ({filteredTracking.length})
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Log newly fitted parts and their replacement mileage interval (e.g. 10,000 km). The system tracks live odometer distance and automatically alerts Administrators when change is due.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Filter tracked parts status"
+                    value={trackingFilter}
+                    onChange={(e) => setTrackingFilter(e.target.value as 'ACTIVE' | 'ALL')}
+                    className="cyan-glow-input min-h-[38px] rounded-xl border border-blue-200 bg-white px-3 text-xs text-blue-950"
+                  >
+                    <option value="ACTIVE">Active Tracked Parts</option>
+                    <option value="ALL">Include Replaced History</option>
+                  </select>
+                  {canMaintain && (
+                    <button
+                      type="button"
+                      onClick={() => openTrackingModal()}
+                      className="cyan-glow-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold"
+                    >
+                      <Plus className="h-4 w-4" aria-hidden="true" />
+                      <span>Log Part Fitted</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {filteredTracking.length === 0 ? (
+                <div className="p-6 text-sm text-slate-600">
+                  No fitted parts are currently tracked. Log any new part installed on a vehicle to start automatic mileage countdown and Admin due alerts.
+                </div>
+              ) : (
+                <div className="divide-y divide-blue-100">
+                  {filteredTracking.map((item) => {
+                    const pct = Math.min(
+                      100,
+                      Math.max(
+                        0,
+                        item.service_interval_km > 0
+                          ? Math.round((item.km_travelled / item.service_interval_km) * 100)
+                          : 0
+                      )
+                    );
+                    const overdueKm = Math.max(0, item.current_mileage_km - item.due_odometer_km);
+
+                    return (
+                      <div
+                        key={item.id}
+                        className="p-4 sm:px-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="space-y-2 flex-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onOpenVehicle?.(item.vehicle_id)}
+                              className="font-mono font-bold text-blue-950 hover:text-cyan-700"
+                            >
+                              {item.reg_number}
+                            </button>
+                            <span className="text-sm text-slate-600">{item.make_model}</span>
+                            <span className="font-semibold text-blue-950">· {item.part_name}</span>
+                            <PartDueBadge state={item.due_state} />
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs font-mono tabular-nums text-slate-600 sm:flex sm:flex-wrap sm:items-center">
+                            <span>Installed: {item.installed_date}</span>
+                            <span>
+                              Start Odo: {item.installed_odometer_km.toLocaleString()} km
+                            </span>
+                            <span>
+                              Interval: {item.service_interval_km.toLocaleString()} km
+                            </span>
+                            <span className="font-semibold text-blue-950">
+                              Due At: {item.due_odometer_km.toLocaleString()} km
+                            </span>
+                            <span>
+                              Current Vehicle Odo: {item.current_mileage_km.toLocaleString()} km
+                            </span>
+                          </div>
+
+                          {item.status === 'ACTIVE' ? (
+                            <div className="max-w-xl space-y-1">
+                              <div className="flex items-center justify-between text-xs font-mono tabular-nums">
+                                <span className="text-slate-600">
+                                  Travelled since fit:{' '}
+                                  <strong className="text-blue-950">
+                                    {item.km_travelled.toLocaleString()} km
+                                  </strong>{' '}
+                                  ({pct}%)
+                                </span>
+                                <span
+                                  className={`font-bold ${
+                                    item.due_state === 'OVERDUE'
+                                      ? 'text-red-700'
+                                      : item.due_state === 'DUE_SOON'
+                                        ? 'text-amber-700'
+                                        : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {item.due_state === 'OVERDUE'
+                                    ? overdueKm > 0
+                                      ? `Overdue by ${overdueKm.toLocaleString()} km`
+                                      : 'Due Now (0 km left)'
+                                    : `${item.remaining_km.toLocaleString()} km left`}
+                                </span>
+                              </div>
+                              <div className="h-2 w-full overflow-hidden rounded-md bg-slate-100 border border-slate-200">
+                                <div
+                                  className={`h-full transition-all ${
+                                    item.due_state === 'OVERDUE'
+                                      ? 'bg-red-600'
+                                      : item.due_state === 'DUE_SOON'
+                                        ? 'bg-amber-500'
+                                        : 'bg-cyan-600'
+                                  }`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="text-xs font-mono tabular-nums text-slate-500">
+                              Replaced on {formatHarareTime(item.replaced_at)} at{' '}
+                              {(item.replaced_odometer_km ?? 0).toLocaleString()} km
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+                            {item.notified_due_at && (
+                              <span className="font-semibold text-red-700">
+                                Admin alerted on {formatHarareTime(item.notified_due_at)}
+                              </span>
+                            )}
+                            {item.notes && <span>Notes: {item.notes}</span>}
+                          </div>
+                        </div>
+
+                        {canMaintain && item.status === 'ACTIVE' && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => openReplacePartModal(item)}
+                              className="cyan-glow-outline inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 text-xs font-semibold text-blue-900"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                              <span>Mark Replaced</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 8: MECHANICAL & SERVICE HISTORY */}
+          {activeTab === 'history' && (
+            <div className="overflow-hidden rounded-2xl border border-blue-200/80 bg-white shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-100 bg-blue-50/40 px-5 py-3.5">
+                <h2 className="text-base font-bold text-blue-950">
+                  Mechanical &amp; Service History ({overview?.maintenanceLogs.length ?? 0})
+                </h2>
+                {canMaintain && (
+                  <button
+                    type="button"
+                    onClick={openCreateLogModal}
+                    className="cyan-glow-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold"
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    <span>Add History Entry</span>
+                  </button>
+                )}
+              </div>
+
+              {(overview?.maintenanceLogs.length ?? 0) === 0 ? (
+                <div className="p-6 text-sm text-slate-600">
+                  No mechanical or service logs recorded yet.
+                </div>
+              ) : (
+                <div className="divide-y divide-blue-100">
+                  {(overview?.maintenanceLogs ?? []).map((log) => (
+                    <div key={log.id} className="p-4 sm:px-5 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`rounded px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide ${
+                              log.record_type === 'SERVICE'
+                                ? 'bg-cyan-100 text-cyan-900'
+                                : 'bg-blue-100 text-blue-900'
+                            }`}
+                          >
+                            {log.record_type}
+                          </span>
+                          <span className="font-mono font-bold text-blue-950">{log.reg_number}</span>
+                          <span className="text-sm text-slate-600">{log.make_model}</span>
+                        </div>
+                        <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-slate-600">
+                          <span>{log.service_date}</span>
+                          <span>{log.odometer_km.toLocaleString()} km</span>
+                          {log.cost !== null && (
+                            <span className="font-semibold text-blue-950">
+                              ${log.cost.toFixed(2)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="text-sm font-semibold text-blue-950">{log.summary}</div>
+                      {log.details && <p className="text-sm text-slate-700">{log.details}</p>}
+                      <div className="text-xs text-slate-500 flex flex-wrap gap-x-3 gap-y-1">
+                        {log.workshop_name && <span>Workshop: {log.workshop_name}</span>}
+                        {log.next_service_due_km !== null && (
+                          <span>
+                            Next service set: {log.next_service_due_km.toLocaleString()} km
+                          </span>
+                        )}
+                        {log.created_by_name && <span>Logged by: {log.created_by_name}</span>}
                       </div>
                     </div>
                   ))}
@@ -1502,7 +2742,7 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
         </div>
       )}
 
-      {/* MODAL: REQUEST GARAGE VISIT */}
+      {/* MODAL: REQUEST GARAGE VISIT (WITH EXTERNAL GARAGE DIRECTORY LINK OR CREATE NEW) */}
       {showGarageModal && (
         <div className="fixed inset-0 z-50 flex items-start justify-center bg-blue-950/50 backdrop-blur-xs p-4 overflow-y-auto">
           <div className="w-full max-w-lg rounded-2xl border border-blue-200 bg-white p-6 shadow-xl my-6">
@@ -1512,7 +2752,7 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
                   Request Garage Visit
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Requires Administrator approval before vehicle enters garage work.
+                  Stage 1 (Pending) &rarr; Stage 2 (Approved by Admin) &rarr; Stage 3 (In Garage) &rarr; Stage 4 (Done &amp; Back).
                 </p>
               </div>
               <button
@@ -1563,24 +2803,187 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label htmlFor="gar-shop" className="block text-sm font-semibold text-blue-950">
-                  Garage / Workshop Name *
-                </label>
-                <input
-                  id="gar-shop"
-                  type="text"
-                  required
-                  value={garageWorkshop}
-                  onChange={(e) => setGarageWorkshop(e.target.value)}
-                  placeholder="e.g. Harare Motor Works"
-                  className="cyan-glow-input mt-1.5 block w-full min-h-[46px] rounded-xl border border-blue-200 px-3.5 text-sm text-blue-950"
-                />
+              <div className="rounded-xl border border-blue-200/80 bg-blue-50/30 p-3.5 space-y-3">
+                <div>
+                  <label htmlFor="gar-dir" className="block text-sm font-semibold text-blue-950">
+                    Select External Garage *
+                  </label>
+                  <select
+                    id="gar-dir"
+                    value={garageSelectionMode}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setGarageSelectionMode(val);
+                      const g = externalGarages.find((x) => String(x.id) === val);
+                      if (g) {
+                        setGarageWorkshop(g.name);
+                      } else if (val === '') {
+                        setGarageWorkshop('');
+                      }
+                    }}
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[44px] rounded-xl border border-blue-200 bg-white px-3 text-sm text-blue-950"
+                  >
+                    {activeExternalGarages.map((g) => (
+                      <option key={g.id} value={String(g.id)}>
+                        {g.name}
+                        {g.location ? ` (${g.location})` : ''}
+                      </option>
+                    ))}
+                    <option value="__NEW__">+ Create Another External Garage</option>
+                    <option value="">Enter One-off Workshop Name</option>
+                  </select>
+                </div>
+
+                {selectedDirectoryGarage && (
+                  <div className="rounded-lg border border-blue-200/70 bg-white p-2.5 text-xs text-slate-600 space-y-0.5">
+                    <div className="font-semibold text-blue-950">
+                      {selectedDirectoryGarage.name}
+                      {selectedDirectoryGarage.location
+                        ? ` · ${selectedDirectoryGarage.location}`
+                        : ''}
+                    </div>
+                    {selectedDirectoryGarage.address && (
+                      <div>Address: {selectedDirectoryGarage.address}</div>
+                    )}
+                    {(selectedDirectoryGarage.contact_person ||
+                      selectedDirectoryGarage.contact_number) && (
+                      <div>
+                        Contact: {selectedDirectoryGarage.contact_person || '—'} ·{' '}
+                        <span className="font-mono">
+                          {selectedDirectoryGarage.contact_number || '—'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {garageSelectionMode === '__NEW__' && (
+                  <div className="space-y-3 border-t border-blue-200/70 pt-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor="new-gar-name"
+                          className="block text-xs font-semibold text-blue-950"
+                        >
+                          Garage Name *
+                        </label>
+                        <input
+                          id="new-gar-name"
+                          type="text"
+                          required
+                          value={newExtName}
+                          onChange={(e) => setNewExtName(e.target.value)}
+                          placeholder="e.g. Harare Motor Works"
+                          className="cyan-glow-input mt-1 block w-full min-h-[42px] rounded-xl border border-blue-200 px-3 text-sm text-blue-950"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="new-gar-loc"
+                          className="block text-xs font-semibold text-blue-950"
+                        >
+                          Location / City
+                        </label>
+                        <input
+                          id="new-gar-loc"
+                          type="text"
+                          value={newExtLocation}
+                          onChange={(e) => setNewExtLocation(e.target.value)}
+                          placeholder="e.g. Msasa, Harare"
+                          className="cyan-glow-input mt-1 block w-full min-h-[42px] rounded-xl border border-blue-200 px-3 text-sm text-blue-950"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="new-gar-addr"
+                        className="block text-xs font-semibold text-blue-950"
+                      >
+                        Street Address
+                      </label>
+                      <input
+                        id="new-gar-addr"
+                        type="text"
+                        value={newExtAddress}
+                        onChange={(e) => setNewExtAddress(e.target.value)}
+                        placeholder="e.g. 42 Martin Drive, Msasa"
+                        className="cyan-glow-input mt-1 block w-full min-h-[42px] rounded-xl border border-blue-200 px-3 text-sm text-blue-950"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div>
+                        <label
+                          htmlFor="new-gar-person"
+                          className="block text-xs font-semibold text-blue-950"
+                        >
+                          Contact Person
+                        </label>
+                        <input
+                          id="new-gar-person"
+                          type="text"
+                          value={newExtContactPerson}
+                          onChange={(e) => setNewExtContactPerson(e.target.value)}
+                          placeholder="e.g. T. Moyo"
+                          className="cyan-glow-input mt-1 block w-full min-h-[42px] rounded-xl border border-blue-200 px-3 text-sm text-blue-950"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="new-gar-phone"
+                          className="block text-xs font-semibold text-blue-950"
+                        >
+                          Contact Number
+                        </label>
+                        <input
+                          id="new-gar-phone"
+                          type="text"
+                          value={newExtContactNumber}
+                          onChange={(e) => setNewExtContactNumber(e.target.value)}
+                          placeholder="e.g. +263 77 123 4567"
+                          className="cyan-glow-input mt-1 block w-full min-h-[42px] rounded-xl border border-blue-200 px-3 font-mono text-sm text-blue-950"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="new-gar-spec"
+                          className="block text-xs font-semibold text-blue-950"
+                        >
+                          Specialty
+                        </label>
+                        <input
+                          id="new-gar-spec"
+                          type="text"
+                          value={newExtSpecialty}
+                          onChange={(e) => setNewExtSpecialty(e.target.value)}
+                          placeholder="e.g. Suspension & Diesel"
+                          className="cyan-glow-input mt-1 block w-full min-h-[42px] rounded-xl border border-blue-200 px-3 text-sm text-blue-950"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {garageSelectionMode === '' && (
+                  <div>
+                    <label htmlFor="gar-shop" className="block text-xs font-semibold text-blue-950">
+                      Workshop Name *
+                    </label>
+                    <input
+                      id="gar-shop"
+                      type="text"
+                      required
+                      value={garageWorkshop}
+                      onChange={(e) => setGarageWorkshop(e.target.value)}
+                      placeholder="e.g. Harare Motor Works"
+                      className="cyan-glow-input mt-1 block w-full min-h-[42px] rounded-xl border border-blue-200 px-3.5 text-sm text-blue-950"
+                    />
+                  </div>
+                )}
               </div>
 
               <div>
                 <label htmlFor="gar-reason" className="block text-sm font-semibold text-blue-950">
-                  Reason / Fault Description *
+                  Type of Maintenance / Fault Description *
                 </label>
                 <input
                   id="gar-reason"
@@ -1660,13 +3063,168 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
         </div>
       )}
 
+      {/* MODAL: ADD / EDIT EXTERNAL GARAGE DIRECTORY ENTRY */}
+      {showExtGarageModal && (
+        <div className="fixed inset-0 z-50 flex items-start justify-center bg-blue-950/50 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="w-full max-w-lg rounded-2xl border border-blue-200 bg-white p-6 shadow-xl my-6">
+            <div className="flex items-center justify-between gap-4">
+              <h2 className="font-display text-xl font-bold text-blue-950">
+                {editingExtGarage ? 'Edit External Garage' : 'Add External Garage'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowExtGarageModal(false)}
+                aria-label="Close"
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-blue-50"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveExtGarage} className="mt-4 space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="eg-name" className="block text-sm font-semibold text-blue-950">
+                    Garage Name *
+                  </label>
+                  <input
+                    id="eg-name"
+                    type="text"
+                    required
+                    value={extName}
+                    onChange={(e) => setExtName(e.target.value)}
+                    placeholder="e.g. Mutare Auto Diesel"
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[46px] rounded-xl border border-blue-200 px-3.5 text-sm text-blue-950"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="eg-loc" className="block text-sm font-semibold text-blue-950">
+                    Location / Branch Area
+                  </label>
+                  <input
+                    id="eg-loc"
+                    type="text"
+                    value={extLocation}
+                    onChange={(e) => setExtLocation(e.target.value)}
+                    placeholder="e.g. Workington, Harare"
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[46px] rounded-xl border border-blue-200 px-3.5 text-sm text-blue-950"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="eg-addr" className="block text-sm font-semibold text-blue-950">
+                  Address
+                </label>
+                <input
+                  id="eg-addr"
+                  type="text"
+                  value={extAddress}
+                  onChange={(e) => setExtAddress(e.target.value)}
+                  placeholder="Street address"
+                  className="cyan-glow-input mt-1.5 block w-full min-h-[46px] rounded-xl border border-blue-200 px-3.5 text-sm text-blue-950"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="eg-person" className="block text-sm font-semibold text-blue-950">
+                    Contact Person
+                  </label>
+                  <input
+                    id="eg-person"
+                    type="text"
+                    value={extContactPerson}
+                    onChange={(e) => setExtContactPerson(e.target.value)}
+                    placeholder="Workshop manager name"
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[46px] rounded-xl border border-blue-200 px-3.5 text-sm text-blue-950"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="eg-phone" className="block text-sm font-semibold text-blue-950">
+                    Contact Number
+                  </label>
+                  <input
+                    id="eg-phone"
+                    type="text"
+                    value={extContactNumber}
+                    onChange={(e) => setExtContactNumber(e.target.value)}
+                    placeholder="+263 ..."
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[46px] rounded-xl border border-blue-200 px-3.5 font-mono text-sm text-blue-950"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="eg-spec" className="block text-sm font-semibold text-blue-950">
+                  Specialty / Services Offered
+                </label>
+                <input
+                  id="eg-spec"
+                  type="text"
+                  value={extSpecialty}
+                  onChange={(e) => setExtSpecialty(e.target.value)}
+                  placeholder="e.g. Bodywork, Electrical, Engine Overhauls"
+                  className="cyan-glow-input mt-1.5 block w-full min-h-[46px] rounded-xl border border-blue-200 px-3.5 text-sm text-blue-950"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="eg-notes" className="block text-sm font-semibold text-blue-950">
+                  Notes
+                </label>
+                <textarea
+                  id="eg-notes"
+                  rows={2}
+                  value={extNotes}
+                  onChange={(e) => setExtNotes(e.target.value)}
+                  className="cyan-glow-input mt-1.5 block w-full rounded-xl border border-blue-200 p-3 text-sm text-blue-950"
+                />
+              </div>
+
+              {editingExtGarage && (
+                <label className="inline-flex items-center gap-2.5 text-sm font-medium text-blue-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={extActive}
+                    onChange={(e) => setExtActive(e.target.checked)}
+                    className="h-4 w-4 rounded border-blue-300 text-cyan-600 accent-cyan-600"
+                  />
+                  <span>Active in Garage Visit selector</span>
+                </label>
+              )}
+
+              <div className="flex gap-3 pt-2">
+                <button
+                  type="submit"
+                  disabled={savingExtGarage}
+                  className="cyan-glow-btn flex-1 min-h-[46px] rounded-xl px-4 text-sm font-semibold disabled:opacity-60"
+                >
+                  {savingExtGarage
+                    ? 'Saving...'
+                    : editingExtGarage
+                      ? 'Save Garage Details'
+                      : 'Add External Garage'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowExtGarageModal(false)}
+                  className="cyan-glow-outline min-h-[46px] rounded-xl border border-blue-200 bg-white px-4 text-sm font-medium text-blue-900"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* MODAL: UPDATE GARAGE VISIT STATUS */}
       {updatingVisit && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-blue-950/50 backdrop-blur-xs p-4">
           <div className="w-full max-w-md rounded-2xl border border-blue-200 bg-white p-6 shadow-xl">
             <div className="flex items-center justify-between gap-4">
               <h2 className="font-display text-lg font-bold text-blue-950">
-                Update Garage Visit · {updatingVisit.reg_number}
+                Update Garage Stage · {updatingVisit.reg_number}
               </h2>
               <button
                 type="button"
@@ -1680,7 +3238,7 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
             <form onSubmit={handleUpdateVisitStatus} className="mt-4 space-y-4">
               <div>
                 <label htmlFor="gv-status" className="block text-sm font-semibold text-blue-950">
-                  Visit Status
+                  Workflow Stage
                 </label>
                 <select
                   id="gv-status"
@@ -1688,9 +3246,9 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
                   onChange={(e) => setVisitStatusInput(e.target.value as GarageVisitStatus)}
                   className="cyan-glow-input mt-1.5 block w-full min-h-[46px] rounded-xl border border-blue-200 bg-white px-3 text-sm text-blue-950"
                 >
-                  <option value="SCHEDULED">Scheduled</option>
-                  <option value="IN_GARAGE">In Garage</option>
-                  <option value="COMPLETED">Completed</option>
+                  <option value="SCHEDULED">Approved by Admin (Scheduled)</option>
+                  <option value="IN_GARAGE">Garage Service in Progress</option>
+                  <option value="COMPLETED">Done &amp; Back to Office</option>
                   <option value="CANCELLED">Cancelled</option>
                 </select>
               </div>
@@ -1726,7 +3284,7 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
                   disabled={savingVisitStatus}
                   className="cyan-glow-btn flex-1 min-h-[44px] rounded-xl px-4 text-sm font-semibold disabled:opacity-60"
                 >
-                  {savingVisitStatus ? 'Saving...' : 'Save Status'}
+                  {savingVisitStatus ? 'Saving...' : 'Save Stage'}
                 </button>
                 <button
                   type="button"
@@ -2033,6 +3591,469 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
         </div>
       )}
 
+      {/* MODAL: ADD / EDIT PARTS INVENTORY ITEM */}
+      {showInventoryModal && (
+        <div className="fixed inset-0 z-50 flex items-start justify-center bg-blue-950/50 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="w-full max-w-lg rounded-2xl border border-blue-200 bg-white p-6 shadow-xl my-6">
+            <div className="flex items-center justify-between gap-4">
+              <h2 className="font-display text-xl font-bold text-blue-950">
+                {editingInventory ? 'Edit Inventory Part' : 'Add Part to Inventory'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowInventoryModal(false)}
+                aria-label="Close"
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-blue-50"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveInventory} className="mt-4 space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="inv-name" className="block text-sm font-semibold text-blue-950">
+                    Part / Kit Name *
+                  </label>
+                  <input
+                    id="inv-name"
+                    type="text"
+                    required
+                    value={invPartName}
+                    onChange={(e) => setInvPartName(e.target.value)}
+                    placeholder="e.g. Toyota D-4D Oil Filter"
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[46px] rounded-xl border border-blue-200 px-3.5 text-sm text-blue-950"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="inv-code" className="block text-sm font-semibold text-blue-950">
+                    Part Number (optional)
+                  </label>
+                  <input
+                    id="inv-code"
+                    type="text"
+                    value={invPartNumber}
+                    onChange={(e) => setInvPartNumber(e.target.value)}
+                    placeholder="e.g. 90915-YZZD2"
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[46px] rounded-xl border border-blue-200 px-3.5 font-mono text-sm text-blue-950"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="inv-cat" className="block text-sm font-semibold text-blue-950">
+                    Inventory Category *
+                  </label>
+                  <select
+                    id="inv-cat"
+                    value={invCategory}
+                    onChange={(e) => setInvCategory(e.target.value as PartsInventoryCategory)}
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[46px] rounded-xl border border-blue-200 bg-white px-3 text-sm text-blue-950"
+                  >
+                    <option value="ORDINARY_STOCK">Ordinary Stock (General Parts)</option>
+                    <option value="VEHICLE_SPECIFIC">Vehicle-Specific Part</option>
+                  </select>
+                </div>
+
+                {invCategory === 'VEHICLE_SPECIFIC' && (
+                  <div>
+                    <label htmlFor="inv-veh" className="block text-sm font-semibold text-blue-950">
+                      Assigned Vehicle
+                    </label>
+                    <select
+                      id="inv-veh"
+                      value={invVehicleId}
+                      onChange={(e) => setInvVehicleId(e.target.value)}
+                      className="cyan-glow-input mt-1.5 block w-full min-h-[46px] rounded-xl border border-blue-200 bg-white px-3 text-sm text-blue-950"
+                    >
+                      <option value="">Any / Unassigned</option>
+                      {vehicles.map((v) => (
+                        <option key={v.id} value={String(v.id)}>
+                          {v.reg_number} · {v.make_model}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <label htmlFor="inv-qty" className="block text-sm font-semibold text-blue-950">
+                    Quantity *
+                  </label>
+                  <input
+                    id="inv-qty"
+                    type="number"
+                    min={0}
+                    step="1"
+                    required
+                    value={invQty}
+                    onChange={(e) => setInvQty(e.target.value)}
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[44px] rounded-xl border border-blue-200 px-3 font-mono text-sm text-blue-950"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="inv-unit" className="block text-sm font-semibold text-blue-950">
+                    Unit
+                  </label>
+                  <input
+                    id="inv-unit"
+                    type="text"
+                    value={invUnit}
+                    onChange={(e) => setInvUnit(e.target.value)}
+                    placeholder="pcs / litres / kit"
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[44px] rounded-xl border border-blue-200 px-3 text-sm text-blue-950"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="inv-cost" className="block text-sm font-semibold text-blue-950">
+                    Unit Cost ($)
+                  </label>
+                  <input
+                    id="inv-cost"
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={invUnitCost}
+                    onChange={(e) => setInvUnitCost(e.target.value)}
+                    placeholder="0.00"
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[44px] rounded-xl border border-blue-200 px-3 font-mono text-sm text-blue-950"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="inv-sup" className="block text-sm font-semibold text-blue-950">
+                  Supplier
+                </label>
+                <input
+                  id="inv-sup"
+                  type="text"
+                  value={invSupplier}
+                  onChange={(e) => setInvSupplier(e.target.value)}
+                  placeholder="e.g. AutoZone Zimbabwe"
+                  className="cyan-glow-input mt-1.5 block w-full min-h-[44px] rounded-xl border border-blue-200 px-3.5 text-sm text-blue-950"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="inv-notes" className="block text-sm font-semibold text-blue-950">
+                  Notes
+                </label>
+                <textarea
+                  id="inv-notes"
+                  rows={2}
+                  value={invNotes}
+                  onChange={(e) => setInvNotes(e.target.value)}
+                  className="cyan-glow-input mt-1.5 block w-full rounded-xl border border-blue-200 p-3 text-sm text-blue-950"
+                />
+              </div>
+
+              <div className="flex gap-3 pt-2">
+                <button
+                  type="submit"
+                  disabled={savingInventory}
+                  className="cyan-glow-btn flex-1 min-h-[46px] rounded-xl px-4 text-sm font-semibold disabled:opacity-60"
+                >
+                  {savingInventory
+                    ? 'Saving...'
+                    : editingInventory
+                      ? 'Save Changes'
+                      : 'Save to Inventory'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowInventoryModal(false)}
+                  className="cyan-glow-outline min-h-[46px] rounded-xl border border-blue-200 bg-white px-4 text-sm font-medium text-blue-900"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: LOG VEHICLE PART TRACKING (AUTO MILEAGE COUNTDOWN + ADMIN ALERT) */}
+      {showTrackingModal && (
+        <div className="fixed inset-0 z-50 flex items-start justify-center bg-blue-950/50 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="w-full max-w-lg rounded-2xl border border-blue-200 bg-white p-6 shadow-xl my-6">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <h2 className="font-display text-xl font-bold text-blue-950">
+                  Log Vehicle Part for Mileage Tracking
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Tracks distance travelled from installation and sends an alert to the Admin once due mileage is reached.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTrackingModal(false)}
+                aria-label="Close"
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-blue-50"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateTracking} className="mt-4 space-y-4">
+              <div>
+                <label htmlFor="trk-veh" className="block text-sm font-semibold text-blue-950">
+                  Vehicle *
+                </label>
+                <select
+                  id="trk-veh"
+                  required
+                  value={trackVehicleId}
+                  onChange={(e) => {
+                    setTrackVehicleId(e.target.value);
+                    const v = vehicles.find((x) => String(x.id) === e.target.value);
+                    if (v) setTrackInstalledOdo(String(v.last_known_mileage));
+                  }}
+                  className="cyan-glow-input mt-1.5 block w-full min-h-[46px] rounded-xl border border-blue-200 bg-white px-3 text-sm text-blue-950"
+                >
+                  {vehicles.map((v) => (
+                    <option key={v.id} value={String(v.id)}>
+                      {v.reg_number} · {v.make_model} ({v.last_known_mileage.toLocaleString()} km)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {(overview?.partsInventory?.length ?? 0) > 0 && (
+                <div>
+                  <label htmlFor="trk-inv" className="block text-sm font-semibold text-blue-950">
+                    Link From Parts Inventory (optional)
+                  </label>
+                  <select
+                    id="trk-inv"
+                    value={trackInventoryPartId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setTrackInventoryPartId(val);
+                      const inv = overview?.partsInventory.find((i) => String(i.id) === val);
+                      if (inv) {
+                        setTrackPartName(inv.part_name);
+                        setTrackDeductStock(inv.quantity_on_hand > 0);
+                      } else {
+                        setTrackDeductStock(false);
+                      }
+                    }}
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[44px] rounded-xl border border-blue-200 bg-white px-3 text-sm text-blue-950"
+                  >
+                    <option value="">Custom part (not linked to stock)</option>
+                    {(overview?.partsInventory ?? []).map((inv) => (
+                      <option key={inv.id} value={String(inv.id)}>
+                        {inv.part_name} ({inv.quantity_on_hand} {inv.unit} in stock)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="trk-part" className="block text-sm font-semibold text-blue-950">
+                  Part Fitted *
+                </label>
+                <input
+                  id="trk-part"
+                  type="text"
+                  required
+                  value={trackPartName}
+                  onChange={(e) => setTrackPartName(e.target.value)}
+                  placeholder="e.g. Front Brake Pads / Engine Oil & Filter"
+                  className="cyan-glow-input mt-1.5 block w-full min-h-[46px] rounded-xl border border-blue-200 px-3.5 text-sm text-blue-950"
+                />
+              </div>
+
+              {trackInventoryPartId && (
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-blue-900 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={trackDeductStock}
+                    onChange={(e) => setTrackDeductStock(e.target.checked)}
+                    className="h-4 w-4 rounded border-blue-300 text-cyan-600 accent-cyan-600"
+                  />
+                  <span>Deduct 1 unit from Parts Inventory on save</span>
+                </label>
+              )}
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <label htmlFor="trk-date" className="block text-sm font-semibold text-blue-950">
+                    Installed Date *
+                  </label>
+                  <input
+                    id="trk-date"
+                    type="date"
+                    required
+                    value={trackInstalledDate}
+                    onChange={(e) => setTrackInstalledDate(e.target.value)}
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[44px] rounded-xl border border-blue-200 px-3 font-mono text-sm text-blue-950"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="trk-odo" className="block text-sm font-semibold text-blue-950">
+                    Installed Odo (km) *
+                  </label>
+                  <input
+                    id="trk-odo"
+                    type="number"
+                    min={0}
+                    step="1"
+                    required
+                    value={trackInstalledOdo}
+                    onChange={(e) => setTrackInstalledOdo(e.target.value)}
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[44px] rounded-xl border border-blue-200 px-3 font-mono text-sm text-blue-950"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="trk-int" className="block text-sm font-semibold text-blue-950">
+                    Change After (km) *
+                  </label>
+                  <input
+                    id="trk-int"
+                    type="number"
+                    min={1}
+                    step="1"
+                    required
+                    value={trackIntervalKm}
+                    onChange={(e) => setTrackIntervalKm(e.target.value)}
+                    className="cyan-glow-input mt-1.5 block w-full min-h-[44px] rounded-xl border border-blue-200 px-3 font-mono text-sm text-blue-950"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-200 bg-cyan-50/70 px-3.5 py-2.5 text-xs">
+                <span className="font-semibold text-blue-950">
+                  Admin Alert Due At:{' '}
+                  <span className="font-mono tabular-nums text-cyan-800">
+                    {(
+                      (Number(trackInstalledOdo) || 0) + (Number(trackIntervalKm) || 0)
+                    ).toLocaleString()}{' '}
+                    km
+                  </span>
+                </span>
+                <div className="flex gap-1.5">
+                  {[5000, 10000, 20000, 40000].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setTrackIntervalKm(String(preset))}
+                      className="rounded border border-cyan-300 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-blue-900 hover:bg-cyan-100"
+                    >
+                      {(preset / 1000).toFixed(0)}k
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="trk-notes" className="block text-sm font-semibold text-blue-950">
+                  Notes (optional)
+                </label>
+                <textarea
+                  id="trk-notes"
+                  rows={2}
+                  value={trackNotes}
+                  onChange={(e) => setTrackNotes(e.target.value)}
+                  placeholder="Part brand, warranty, or mechanic notes..."
+                  className="cyan-glow-input mt-1.5 block w-full rounded-xl border border-blue-200 p-3 text-sm text-blue-950"
+                />
+              </div>
+
+              <div className="flex gap-3 pt-2">
+                <button
+                  type="submit"
+                  disabled={savingTracking}
+                  className="cyan-glow-btn flex-1 min-h-[46px] rounded-xl px-4 text-sm font-semibold disabled:opacity-60"
+                >
+                  {savingTracking ? 'Saving...' : 'Start Mileage Countdown'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowTrackingModal(false)}
+                  className="cyan-glow-outline min-h-[46px] rounded-xl border border-blue-200 bg-white px-4 text-sm font-medium text-blue-900"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: MARK TRACKED PART AS REPLACED */}
+      {replacingPart && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-blue-950/50 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl border border-blue-200 bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between gap-4">
+              <h2 className="font-display text-lg font-bold text-blue-950">
+                Replace Part · {replacingPart.reg_number}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setReplacingPart(null)}
+                aria-label="Close"
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-blue-50"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="mt-1 text-sm text-slate-700">
+              Confirm replacement of <strong>{replacingPart.part_name}</strong> (fitted at{' '}
+              {replacingPart.installed_odometer_km.toLocaleString()} km).
+            </p>
+            <form onSubmit={handleConfirmReplacePart} className="mt-4 space-y-4">
+              <div>
+                <label htmlFor="rep-odo" className="block text-sm font-semibold text-blue-950">
+                  Replacement Odometer (km) *
+                </label>
+                <input
+                  id="rep-odo"
+                  type="number"
+                  min={0}
+                  step="1"
+                  required
+                  value={replaceOdoInput}
+                  onChange={(e) => setReplaceOdoInput(e.target.value)}
+                  className="cyan-glow-input mt-1.5 block w-full min-h-[46px] rounded-xl border border-blue-200 px-3 font-mono text-sm text-blue-950"
+                />
+              </div>
+              <div>
+                <label htmlFor="rep-notes" className="block text-sm font-semibold text-blue-950">
+                  Replacement Notes (optional)
+                </label>
+                <textarea
+                  id="rep-notes"
+                  rows={2}
+                  value={replaceNotesInput}
+                  onChange={(e) => setReplaceNotesInput(e.target.value)}
+                  className="cyan-glow-input mt-1.5 block w-full rounded-xl border border-blue-200 p-3 text-sm text-blue-950"
+                />
+              </div>
+              <div className="flex gap-3">
+                <button
+                  type="submit"
+                  disabled={savingReplace}
+                  className="cyan-glow-btn flex-1 min-h-[44px] rounded-xl px-4 text-sm font-semibold disabled:opacity-60"
+                >
+                  {savingReplace ? 'Saving...' : 'Confirm Replaced'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReplacingPart(null)}
+                  className="cyan-glow-outline min-h-[44px] rounded-xl border border-blue-200 bg-white px-4 text-sm font-medium text-blue-900"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* MODAL: ADMIN APPROVAL / AUTHORIZATION DECISION */}
       {decisionTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-blue-950/50 backdrop-blur-xs p-4">
@@ -2057,7 +4078,7 @@ export const FleetMaintenanceView: React.FC<FleetMaintenanceViewProps> = ({
             </div>
             <p className="mt-2 text-sm text-slate-700">
               {decisionTarget.kind === 'garage'
-                ? `${decisionTarget.visit.reg_number} at ${decisionTarget.visit.workshop_name}: ${decisionTarget.visit.reason}`
+                ? `${decisionTarget.visit.reg_number} at ${decisionTarget.visit.garage_name || decisionTarget.visit.workshop_name}: ${decisionTarget.visit.reason}`
                 : `${decisionTarget.req.reg_number} — ${decisionTarget.req.parts_required} (Est. $${decisionTarget.req.estimated_amount.toFixed(2)})`}
             </p>
             <form onSubmit={handleSubmitDecision} className="mt-4 space-y-4">

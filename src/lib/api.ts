@@ -22,6 +22,7 @@ import type {
   DashboardData,
   Driver,
   DriverTempCredentials,
+  ExternalGarage,
   FleetMaintenanceOverview,
   FuelLevel,
   GarageVisit,
@@ -34,6 +35,8 @@ import type {
   NotificationRecord,
   OccurrenceBookBatchConfirmResult,
   OccurrenceBookEntry,
+  PartsInventoryCategory,
+  PartsInventoryItem,
   PartsPurchaseRequest,
   ReleaseSubhirePayload,
   ReportPreviewData,
@@ -48,10 +51,13 @@ import type {
   UserPublic,
   Vehicle,
   VehicleCondition,
+  VehicleDirectoryStatsResponse,
   VehicleFuelType,
   VehicleMaintenanceLog,
   VehicleNightLogRecord,
   VehicleNightLogTemplateRow,
+  VehicleOwnershipType,
+  VehiclePartTrackingItem,
   VehicleServiceDueSummary,
 } from '../shared/types';
 import {
@@ -430,6 +436,7 @@ export const api = {
     full_name: string;
     role: Role;
     pin: string;
+    branch?: string | null;
     driver_id?: number | null;
   }) =>
     request<{ user: UserPublic }>('/users', {
@@ -439,7 +446,13 @@ export const api = {
 
   updateUser: (
     id: number,
-    payload: { full_name?: string; role?: Role; active?: boolean; resetPin?: string }
+    payload: {
+      full_name?: string;
+      role?: Role;
+      branch?: string | null;
+      active?: boolean;
+      resetPin?: string;
+    }
   ) =>
     request<{ user: UserPublic }>(`/users/${id}`, {
       method: 'PATCH',
@@ -476,6 +489,10 @@ export const api = {
       status?: string;
       condition?: string;
       vehicle_class?: string;
+      vehicle_type?: string;
+      branch?: string;
+      ownership_type?: VehicleOwnershipType | '';
+      defleeted?: '0' | '1' | '';
       includeInactive?: boolean;
       page?: number;
       limit?: number;
@@ -486,12 +503,25 @@ export const api = {
     if (params.status) qs.set('status', params.status);
     if (params.condition) qs.set('condition', params.condition);
     if (params.vehicle_class) qs.set('vehicle_class', params.vehicle_class);
+    if (params.vehicle_type) qs.set('vehicle_type', params.vehicle_type);
+    if (params.branch) qs.set('branch', params.branch);
+    if (params.ownership_type) qs.set('ownership_type', params.ownership_type);
+    if (params.defleeted) qs.set('defleeted', params.defleeted);
     if (params.includeInactive) qs.set('includeInactive', '1');
     if (params.page) qs.set('page', String(params.page));
     if (params.limit) qs.set('limit', String(params.limit));
     return request<{ items: Vehicle[]; total: number; page: number; limit: number }>(
       `/vehicles?${qs.toString()}`
     );
+  },
+
+  listVehicleBranches: () => request<{ branches: string[] }>('/vehicles/branches'),
+
+  getVehicleStats: (branch?: string) => {
+    const qs = new URLSearchParams();
+    if (branch) qs.set('branch', branch);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<VehicleDirectoryStatsResponse>(`/vehicles/stats${suffix}`);
   },
 
   getVehicle: (id: number) =>
@@ -537,6 +567,9 @@ export const api = {
     make_model: string;
     colour?: string | null;
     fuel_type?: VehicleFuelType;
+    branch?: string | null;
+    ownership_type?: VehicleOwnershipType;
+    defleeted?: boolean;
     condition: VehicleCondition;
     last_known_mileage: number;
     next_service_due_km?: number | null;
@@ -557,6 +590,9 @@ export const api = {
       make_model?: string;
       colour?: string | null;
       fuel_type?: VehicleFuelType;
+      branch?: string | null;
+      ownership_type?: VehicleOwnershipType;
+      defleeted?: boolean;
       condition?: VehicleCondition;
       last_known_mileage?: number;
       next_service_due_km?: number | null;
@@ -890,19 +926,75 @@ export const api = {
     return res;
   },
 
+  listExternalGarages: (activeOnly = false) =>
+    request<{ items: ExternalGarage[] }>(
+      `/fleet-maintenance/garages${activeOnly ? '?activeOnly=1' : ''}`
+    ),
+
+  createExternalGarage: async (payload: {
+    name: string;
+    address?: string;
+    contact_number?: string;
+    contact_person?: string;
+    location?: string;
+    specialty?: string;
+    notes?: string;
+  }) => {
+    const res = await request<{ garage: ExternalGarage }>('/fleet-maintenance/garages', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    notifyMaintenanceUpdated();
+    return res;
+  },
+
+  updateExternalGarage: async (
+    id: number,
+    payload: {
+      name?: string;
+      address?: string;
+      contact_number?: string;
+      contact_person?: string;
+      location?: string;
+      specialty?: string;
+      notes?: string;
+      active?: boolean;
+    }
+  ) => {
+    const res = await request<{ garage: ExternalGarage }>(`/fleet-maintenance/garages/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    notifyMaintenanceUpdated();
+    return res;
+  },
+
   createGarageVisit: async (payload: {
     vehicle_id: number;
+    garage_id?: number | null;
+    new_garage?: {
+      name: string;
+      address?: string;
+      contact_number?: string;
+      contact_person?: string;
+      location?: string;
+      specialty?: string;
+      notes?: string;
+    };
     visit_date: string;
-    workshop_name: string;
+    workshop_name?: string;
     reason: string;
     odometer_km: number;
     estimated_cost?: number | null;
     notes?: string;
   }) => {
-    const res = await request<{ visit: GarageVisit }>('/fleet-maintenance/garage-visits', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    const res = await request<{ visit: GarageVisit; createdGarage?: ExternalGarage }>(
+      '/fleet-maintenance/garage-visits',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
     notifyMaintenanceUpdated();
     return res;
   },
@@ -991,6 +1083,98 @@ export const api = {
       {
         method: 'PATCH',
         body: JSON.stringify({ status: 'PURCHASED' }),
+      }
+    );
+    notifyMaintenanceUpdated();
+    return res;
+  },
+
+  listPartsInventory: () =>
+    request<{ items: PartsInventoryItem[] }>('/fleet-maintenance/parts-inventory'),
+
+  createPartsInventoryItem: async (payload: {
+    part_name: string;
+    part_number?: string;
+    category: PartsInventoryCategory;
+    vehicle_id?: number | null;
+    quantity_on_hand: number;
+    unit?: string;
+    unit_cost?: number | null;
+    supplier?: string;
+    source_request_id?: number | null;
+    notes?: string;
+  }) => {
+    const res = await request<{ item: PartsInventoryItem }>('/fleet-maintenance/parts-inventory', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    notifyMaintenanceUpdated();
+    return res;
+  },
+
+  updatePartsInventoryItem: async (
+    id: number,
+    payload: {
+      part_name?: string;
+      part_number?: string;
+      category?: PartsInventoryCategory;
+      vehicle_id?: number | null;
+      quantity_on_hand?: number;
+      unit?: string;
+      unit_cost?: number | null;
+      supplier?: string;
+      notes?: string;
+    }
+  ) => {
+    const res = await request<{ item: PartsInventoryItem }>(
+      `/fleet-maintenance/parts-inventory/${id}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+    notifyMaintenanceUpdated();
+    return res;
+  },
+
+  listVehiclePartsTracking: (vehicleId?: number) => {
+    const suffix = vehicleId ? `?vehicle_id=${vehicleId}` : '';
+    return request<{ items: VehiclePartTrackingItem[] }>(
+      `/fleet-maintenance/parts-tracking${suffix}`
+    );
+  },
+
+  createVehiclePartTracking: async (payload: {
+    vehicle_id: number;
+    part_id?: number | null;
+    part_name: string;
+    installed_date: string;
+    installed_odometer_km: number;
+    service_interval_km: number;
+    notes?: string;
+    deduct_stock?: boolean;
+  }) => {
+    const res = await request<{ tracking: VehiclePartTrackingItem }>(
+      '/fleet-maintenance/parts-tracking',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    notifyMaintenanceUpdated();
+    requestNotificationsRefresh();
+    return res;
+  },
+
+  markVehiclePartReplaced: async (
+    id: number,
+    payload: { replaced_odometer_km?: number; notes?: string } = {}
+  ) => {
+    const res = await request<{ tracking: VehiclePartTrackingItem }>(
+      `/fleet-maintenance/parts-tracking/${id}/replace`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
       }
     );
     notifyMaintenanceUpdated();

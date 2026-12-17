@@ -36,6 +36,7 @@ import {
 } from './directories';
 import {
   checkAndNotifyOverdueHires,
+  checkAndNotifyPartsTrackingDues,
   checkAndNotifyVehicleServiceDues,
   notifyManagersInApp,
 } from './notifications';
@@ -1454,6 +1455,7 @@ export function registerTripRoutes(
     );
 
     await checkAndNotifyVehicleServiceDues(c.env.DB, { env: c.env, tenantId });
+    await checkAndNotifyPartsTrackingDues(c.env.DB, { env: c.env, tenantId });
 
     return c.json({ trip: summary, flags: summary.flags });
   });

@@ -577,7 +577,7 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
             </div>
           </div>
 
-          <h1 className="font-display text-2xl font-bold text-blue-950">
+          <h1 className="page-heading-fluid font-bold text-blue-950">
             Confirm Release Subhirer Vehicle to Owner
           </h1>
 
@@ -812,7 +812,7 @@ export const SubhireReleaseForm: React.FC<SubhireReleaseFormProps> = ({
         className="rounded-2xl border border-blue-200/80 bg-white p-6 space-y-6 shadow-xs"
       >
         <div>
-          <h1 className="font-display text-2xl font-bold text-blue-950">
+          <h1 className="page-heading-fluid font-bold text-blue-950">
             Release Subhirer Vehicle to the Owner
           </h1>
           <div className="mt-2 inline-flex items-center gap-2 text-sm text-slate-600">

@@ -404,7 +404,7 @@ export const NightLogView: React.FC<NightLogViewProps> = ({
       {/* Header & View Switcher */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between print:hidden">
         <div>
-          <h1 className="font-display text-2xl font-bold text-blue-950 flex items-center gap-2.5">
+          <h1 className="page-heading-fluid font-bold text-blue-950 flex items-center gap-2.5">
             <Moon className="h-6 w-6 text-cyan-600 shrink-0" aria-hidden="true" />
             <span>Daily Vehicle Night Log</span>
           </h1>

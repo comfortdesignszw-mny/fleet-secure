@@ -536,7 +536,7 @@ export const TripInForm: React.FC<TripInFormProps> = ({
             </div>
           </div>
 
-          <h1 className="font-display text-2xl font-bold text-blue-950">Confirm {title}</h1>
+          <h1 className="page-heading-fluid font-bold text-blue-950">Confirm {title}</h1>
 
           <dl className="divide-y divide-blue-100 text-base">
             <div className="py-3 flex justify-between gap-4">
@@ -723,7 +723,7 @@ export const TripInForm: React.FC<TripInFormProps> = ({
         className="rounded-2xl border border-blue-200/80 bg-white p-6 space-y-6 shadow-xs"
       >
         <div>
-          <h1 className="font-display text-2xl font-bold text-blue-950">{title}</h1>
+          <h1 className="page-heading-fluid font-bold text-blue-950">{title}</h1>
           <div className="mt-2 inline-flex items-center gap-2 text-sm text-slate-600">
             <Clock className="h-4 w-4 text-cyan-600" aria-hidden="true" />
             <span>Return date & time: Locked and recorded automatically by server on save</span>
