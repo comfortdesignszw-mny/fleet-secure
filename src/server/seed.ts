@@ -557,13 +557,31 @@ const SCHEMA_STATEMENTS = [
   )`,
 ];
 
-async function ensureSchemaTables(db: D1DatabaseLike): Promise<void> {
-  for (const stmt of SCHEMA_STATEMENTS) {
+const CURRENT_SCHEMA_VERSION = 'v10_ob_shifts';
+
+async function runStatementsChunked(
+  db: D1DatabaseLike,
+  statements: string[],
+  chunkSize = 25
+): Promise<void> {
+  if (typeof db.batch === 'function') {
+    for (let i = 0; i < statements.length; i += chunkSize) {
+      const slice = statements.slice(i, i + chunkSize).map((sql) => db.prepare(sql));
+      await db.batch(slice);
+    }
+    return;
+  }
+  for (const stmt of statements) {
     await db.prepare(stmt).run();
   }
 }
 
+async function ensureSchemaTables(db: D1DatabaseLike): Promise<void> {
+  await runStatementsChunked(db, SCHEMA_STATEMENTS, 25);
+}
+
 let seedChecked = false;
+let seedInFlight: Promise<void> | null = null;
 
 interface TableColumnMeta {
   name: string;
@@ -718,8 +736,33 @@ export async function ensureUsersRoleConstraintAllowsFleetManager(
 
 export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>): Promise<void> {
   if (seedChecked) return;
+  if (seedInFlight) {
+    await seedInFlight;
+    return;
+  }
 
-  await ensureSchemaTables(db);
+  seedInFlight = (async () => {
+    try {
+      // Fast-path check for already-migrated databases (cuts cold-start D1 queries from ~280 to 2)
+      try {
+        const verRow = await db
+          .prepare("SELECT value FROM settings WHERE tenant_id = 1 AND key = '__schema_version' LIMIT 1")
+          .first<{ value: string }>();
+        if (verRow?.value === CURRENT_SCHEMA_VERSION) {
+          const [userRow, shiftsRow] = await Promise.all([
+            db.prepare('SELECT 1 AS ok FROM users LIMIT 1').first<{ ok: number }>(),
+            db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'occurrence_book_shifts' LIMIT 1").first<{ ok: number }>(),
+          ]);
+          if (userRow?.ok === 1 && shiftsRow?.ok === 1) {
+            seedChecked = true;
+            return;
+          }
+        }
+      } catch {
+        // Fresh or legacy DB — proceed with full bootstrap/migration
+      }
+
+      await ensureSchemaTables(db);
 
   // Ensure default tenant row exists on pre-existing DBs
   try {
@@ -848,7 +891,15 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     const obColNames = new Set(obCols.results.map((c) => c.name));
     if (!obColNames.has('shift_id')) {
       await db.prepare('ALTER TABLE occurrence_book_entries ADD COLUMN shift_id INTEGER').run();
+      await db.prepare('DROP TRIGGER IF EXISTS trg_ob_entries_tenant_match_insert').run();
+      await db.prepare('DROP TRIGGER IF EXISTS trg_ob_entries_tenant_match_update').run();
     }
+    await db
+      .prepare('CREATE INDEX IF NOT EXISTS idx_ob_shifts_tenant ON occurrence_book_shifts(tenant_id, status, id DESC)')
+      .run();
+    await db
+      .prepare('CREATE INDEX IF NOT EXISTS idx_ob_tenant_shift ON occurrence_book_entries(tenant_id, shift_id)')
+      .run();
   } catch {
     // Ignore if already present
   }
@@ -1934,18 +1985,24 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     'CREATE INDEX IF NOT EXISTS idx_night_logs_tenant_user ON vehicle_night_logs(tenant_id, submitted_by_user_id)',
     'CREATE INDEX IF NOT EXISTS idx_night_log_entries_tenant ON vehicle_night_log_entries(tenant_id, night_log_id, id)',
     'CREATE INDEX IF NOT EXISTS idx_night_log_entries_vehicle ON vehicle_night_log_entries(tenant_id, vehicle_id)',
+    'CREATE INDEX IF NOT EXISTS idx_ob_shifts_tenant ON occurrence_book_shifts(tenant_id, status, id DESC)',
     'CREATE INDEX IF NOT EXISTS idx_ob_tenant_entry ON occurrence_book_entries(tenant_id, entry_number DESC)',
     'CREATE INDEX IF NOT EXISTS idx_ob_tenant_date ON occurrence_book_entries(tenant_id, occurred_date DESC, id DESC)',
     'CREATE INDEX IF NOT EXISTS idx_ob_tenant_confirmed ON occurrence_book_entries(tenant_id, read_confirmed, id DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_ob_tenant_shift ON occurrence_book_entries(tenant_id, shift_id)',
     'CREATE INDEX IF NOT EXISTS idx_announcements_tenant_feed ON announcements(tenant_id, pinned DESC, id DESC)',
     'CREATE INDEX IF NOT EXISTS idx_announcement_replies_tenant_parent ON announcement_replies(tenant_id, announcement_id, id ASC)',
     'CREATE INDEX IF NOT EXISTS idx_announcement_reactions_tenant ON announcement_reactions(tenant_id, announcement_id, reaction)',
   ];
-  for (const idxSql of allTenantIndexes) {
-    try {
-      await db.prepare(idxSql).run();
-    } catch {
-      // Ignore if table/column unavailable under legacy mock
+  try {
+    await runStatementsChunked(db, allTenantIndexes, 25);
+  } catch {
+    for (const idxSql of allTenantIndexes) {
+      try {
+        await db.prepare(idxSql).run();
+      } catch {
+        // Ignore if table/column unavailable under legacy mock
+      }
     }
   }
 
@@ -2078,6 +2135,30 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
            THEN RAISE(ABORT, 'Cross-tenant trip reference forbidden on vehicle_night_log_entries')
        END;
      END`,
+    `CREATE TRIGGER IF NOT EXISTS trg_ob_shifts_tenant_match_insert
+     BEFORE INSERT ON occurrence_book_shifts
+     FOR EACH ROW
+     BEGIN
+       SELECT CASE
+         WHEN COALESCE((SELECT tenant_id FROM users WHERE id = NEW.officer_user_id), -1) != NEW.tenant_id
+           THEN RAISE(ABORT, 'Cross-tenant officer reference forbidden on occurrence_book_shifts')
+         WHEN NEW.closed_by_user_id IS NOT NULL
+           AND COALESCE((SELECT tenant_id FROM users WHERE id = NEW.closed_by_user_id), -1) != NEW.tenant_id
+           THEN RAISE(ABORT, 'Cross-tenant closer reference forbidden on occurrence_book_shifts')
+       END;
+     END`,
+    `CREATE TRIGGER IF NOT EXISTS trg_ob_shifts_tenant_match_update
+     BEFORE UPDATE OF tenant_id, officer_user_id, closed_by_user_id ON occurrence_book_shifts
+     FOR EACH ROW
+     BEGIN
+       SELECT CASE
+         WHEN COALESCE((SELECT tenant_id FROM users WHERE id = NEW.officer_user_id), -1) != NEW.tenant_id
+           THEN RAISE(ABORT, 'Cross-tenant officer reference forbidden on occurrence_book_shifts')
+         WHEN NEW.closed_by_user_id IS NOT NULL
+           AND COALESCE((SELECT tenant_id FROM users WHERE id = NEW.closed_by_user_id), -1) != NEW.tenant_id
+           THEN RAISE(ABORT, 'Cross-tenant closer reference forbidden on occurrence_book_shifts')
+       END;
+     END`,
     `CREATE TRIGGER IF NOT EXISTS trg_ob_entries_tenant_match_insert
      BEFORE INSERT ON occurrence_book_entries
      FOR EACH ROW
@@ -2085,18 +2166,24 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
        SELECT CASE
          WHEN COALESCE((SELECT tenant_id FROM users WHERE id = NEW.reported_by_user_id), -1) != NEW.tenant_id
            THEN RAISE(ABORT, 'Cross-tenant reporter reference forbidden on occurrence_book_entries')
+         WHEN NEW.shift_id IS NOT NULL
+           AND COALESCE((SELECT tenant_id FROM occurrence_book_shifts WHERE id = NEW.shift_id), -1) != NEW.tenant_id
+           THEN RAISE(ABORT, 'Cross-tenant shift reference forbidden on occurrence_book_entries')
          WHEN NEW.read_confirmed_by_user_id IS NOT NULL
            AND COALESCE((SELECT tenant_id FROM users WHERE id = NEW.read_confirmed_by_user_id), -1) != NEW.tenant_id
            THEN RAISE(ABORT, 'Cross-tenant admin reference forbidden on occurrence_book_entries')
        END;
      END`,
     `CREATE TRIGGER IF NOT EXISTS trg_ob_entries_tenant_match_update
-     BEFORE UPDATE OF tenant_id, reported_by_user_id, read_confirmed_by_user_id ON occurrence_book_entries
+     BEFORE UPDATE OF tenant_id, reported_by_user_id, shift_id, read_confirmed_by_user_id ON occurrence_book_entries
      FOR EACH ROW
      BEGIN
        SELECT CASE
          WHEN COALESCE((SELECT tenant_id FROM users WHERE id = NEW.reported_by_user_id), -1) != NEW.tenant_id
            THEN RAISE(ABORT, 'Cross-tenant reporter reference forbidden on occurrence_book_entries')
+         WHEN NEW.shift_id IS NOT NULL
+           AND COALESCE((SELECT tenant_id FROM occurrence_book_shifts WHERE id = NEW.shift_id), -1) != NEW.tenant_id
+           THEN RAISE(ABORT, 'Cross-tenant shift reference forbidden on occurrence_book_entries')
          WHEN NEW.read_confirmed_by_user_id IS NOT NULL
            AND COALESCE((SELECT tenant_id FROM users WHERE id = NEW.read_confirmed_by_user_id), -1) != NEW.tenant_id
            THEN RAISE(ABORT, 'Cross-tenant admin reference forbidden on occurrence_book_entries')
@@ -2225,19 +2312,36 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     });
   }
 
-  if (
-    usersStrictOk &&
-    settingsCompositeMigrated &&
-    vehiclesStrictOk &&
-    templatesTenantMigrated &&
-    tripsStrictOk &&
-    tripOutStrictOk &&
-    tripInStrictOk &&
-    checklistsStrictOk &&
-    checklistItemsStrictOk
-  ) {
-    seedChecked = true;
-  }
+      if (
+        usersStrictOk &&
+        settingsCompositeMigrated &&
+        vehiclesStrictOk &&
+        templatesTenantMigrated &&
+        tripsStrictOk &&
+        tripOutStrictOk &&
+        tripInStrictOk &&
+        checklistsStrictOk &&
+        checklistItemsStrictOk
+      ) {
+        try {
+          await db
+            .prepare(
+              `INSERT INTO settings (tenant_id, key, value) VALUES (1, '__schema_version', ?)
+               ON CONFLICT(tenant_id, key) DO UPDATE SET value = excluded.value`
+            )
+            .bind(CURRENT_SCHEMA_VERSION)
+            .run();
+        } catch {
+          // Non-fatal
+        }
+        seedChecked = true;
+      }
+    } finally {
+      seedInFlight = null;
+    }
+  })();
+
+  await seedInFlight;
 }
 
 export async function ensureSettingsCompositePrimaryKey(db: D1DatabaseLike): Promise<boolean> {
@@ -2489,6 +2593,26 @@ export async function seedDefaultChecklistTemplates(
   db: D1DatabaseLike,
   tenantId = 1
 ): Promise<void> {
+  if (typeof db.batch === 'function') {
+    const stmts = DEFAULT_CHECKLIST_TEMPLATES.map((tpl) =>
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO checklist_item_templates (tenant_id, code, label, category, input_type, options_json, sort_order, is_default, active)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)`
+        )
+        .bind(
+          tenantId,
+          tpl.code,
+          tpl.label,
+          tpl.category,
+          tpl.input_type,
+          JSON.stringify(tpl.options),
+          tpl.sort_order
+        )
+    );
+    await db.batch(stmts);
+    return;
+  }
   for (const tpl of DEFAULT_CHECKLIST_TEMPLATES) {
     await db
       .prepare(
@@ -2510,4 +2634,5 @@ export async function seedDefaultChecklistTemplates(
 
 export function resetSeedCacheForTests(): void {
   seedChecked = false;
+  seedInFlight = null;
 }

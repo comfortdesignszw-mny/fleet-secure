@@ -262,11 +262,28 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
-  const res = await fetch(`/api${path}`, {
-    ...init,
-    headers,
-    credentials: 'include',
-  });
+
+  const method = (init.method || 'GET').toUpperCase();
+  const isIdempotent = method === 'GET' || method === 'HEAD';
+  const maxAttempts = isIdempotent ? 2 : 1;
+
+  let res!: Response;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    res = await fetch(`/api${path}`, {
+      ...init,
+      headers,
+      credentials: 'include',
+    });
+    if (
+      attempt < maxAttempts &&
+      isIdempotent &&
+      (res.status === 502 || res.status === 503 || res.status === 504)
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      continue;
+    }
+    break;
+  }
 
   const text = await res.text();
   let data: Record<string, unknown> = {};
