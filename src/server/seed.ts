@@ -823,6 +823,37 @@ export async function ensureInitialSeed(db: D1DatabaseLike, env: Partial<AppEnv>
     // Ignore
   }
 
+  // Ensure occurrence_book_shifts and shift_id column exist
+  try {
+    await db.prepare(`
+      CREATE TABLE IF NOT EXISTS occurrence_book_shifts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
+        shift_type TEXT NOT NULL CHECK (shift_type IN ('DAY', 'NIGHT', 'CUSTOM')),
+        start_at TEXT NOT NULL,
+        end_at TEXT NOT NULL,
+        officer_user_id INTEGER NOT NULL REFERENCES users(id),
+        officer_name TEXT NOT NULL,
+        signature TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'ENDED', 'COMPILED')),
+        closing_notes TEXT NOT NULL DEFAULT '',
+        closed_at TEXT,
+        closed_by_user_id INTEGER REFERENCES users(id),
+        closed_by_name TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      )
+    `).run();
+
+    const obCols = await db.prepare('PRAGMA table_info(occurrence_book_entries)').all<{ name: string }>();
+    const obColNames = new Set(obCols.results.map((c) => c.name));
+    if (!obColNames.has('shift_id')) {
+      await db.prepare('ALTER TABLE occurrence_book_entries ADD COLUMN shift_id INTEGER').run();
+    }
+  } catch {
+    // Ignore if already present
+  }
+
+
   // Ensure additive credential-handoff & branch columns exist on users before rebuilding
   try {
     const userCols = await db.prepare('PRAGMA table_info(users)').all<{ name: string }>();
