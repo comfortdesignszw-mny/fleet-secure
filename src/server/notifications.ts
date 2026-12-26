@@ -460,59 +460,6 @@ export async function checkAndNotifyNightLogReminder(
 }
 
 /**
- * Alerts security detail / supervisors around shift start/end times (06:00 and 18:00 Africa/Harare)
- * to log in and start or end their shift in writing.
- */
-export async function checkAndNotifyShiftReminders(
-  db: D1DatabaseLike,
-  options?: DispatchOptions & { now?: Date }
-): Promise<{ checked: number; newlyNotified: number }> {
-  try {
-    const now = options?.now ?? new Date();
-    const { hour, minute } = getHarareHourMinute(now);
-
-    const isDayChangeover = hour === 6 && minute >= 0 && minute <= 30;
-    const isNightChangeover = hour === 18 && minute >= 0 && minute <= 30;
-
-    if (!isDayChangeover && !isNightChangeover) {
-      return { checked: 0, newlyNotified: 0 };
-    }
-
-    const shiftLabel = isDayChangeover ? 'Day Shift (06:00 – 18:00)' : 'Night Shift (18:00 – 06:00)';
-    const tenantIds = await resolveTargetTenantIds(db, options?.tenantId);
-    let totalChecked = 0;
-    let totalNotified = 0;
-
-    for (const tenantId of tenantIds) {
-      totalChecked++;
-      const hh = String(hour).padStart(2, '0');
-      const mm = String(minute).padStart(2, '0');
-
-      await notifyManagersInApp(
-        db,
-        {
-          eventType: 'OB_SHIFT_REMINDER',
-          priority: 'HIGH',
-          title: `Shift Changeover Alert — ${shiftLabel} Starting (${hh}:${mm})`,
-          body: `Reminder: ${shiftLabel} is commencing at ${hh}:${mm}. All designated security detail and supervisors must log in to the Occurrence Book (OB) section, start their shift with their signature, and record all incidents and occurrences throughout the shift.`,
-        },
-        {
-          ...options,
-          tenantId,
-          roles: ['SUPERVISOR', 'ADMIN'],
-        }
-      );
-      totalNotified++;
-    }
-
-    return { checked: totalChecked, newlyNotified: totalNotified };
-  } catch (err) {
-    console.error('Shift reminder check error:', err);
-    return { checked: 0, newlyNotified: 0 };
-  }
-}
-
-/**
  * Scans open HIRE trips against `overdue_hire_hours` and `expected_return_date` per tenant,
  * creating HIGH-priority alerts once per overdue / due-return trip.
  */

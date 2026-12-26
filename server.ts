@@ -30,10 +30,7 @@ async function startServer() {
     ALLOW_PREVIEW_SIGNUP: process.env.ALLOW_PREVIEW_SIGNUP ?? 'true',
   };
 
-  // Kick off DB bootstrap without blocking port 3000 binding; Hono's seedInFlight mutex safely awaits completion on incoming API calls
-  const seedPromise = ensureInitialSeed(db, appEnv).catch((err) => {
-    console.error('Initial DB seed warning:', err);
-  });
+  await ensureInitialSeed(db, appEnv);
 
   // Mount /api/* onto the shared Hono router using Web Standard Request/Response
   expressApp.use('/api', async (req, res) => {
@@ -93,22 +90,15 @@ async function startServer() {
       res.send(buf);
     } catch (err) {
       console.error('API Error:', err);
-      if (!res.headersSent) {
-        res.status(500).json({ error: 'Something went wrong on the server. Please try again.' });
-      }
+      res.status(500).json({ error: 'Something went wrong on the server. Please try again.' });
     }
   });
 
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');
-    const distIndex = path.join(distDir, 'index.html');
     expressApp.use(express.static(distDir));
     expressApp.get('*', (_req, res) => {
-      if (!fs.existsSync(distIndex)) {
-        res.status(503).send('Application build assets not found. Run npm run build and restart the server.');
-        return;
-      }
-      res.sendFile(distIndex);
+      res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
     const hmrEnabled = process.env.ENABLE_HMR === 'true' && process.env.DISABLE_HMR !== 'true';
@@ -140,32 +130,20 @@ async function startServer() {
     console.log(`Fleet Secure running on http://0.0.0.0:${PORT}`);
   });
 
-  await seedPromise;
-
-  // Run overdue hire, checklist reminders, night-log reminders, vehicle service-due alerts, parts tracking alerts, shift reminders, and 90-day photo retention cleanup periodically in local server mode
+  // Run overdue hire, checklist reminders, vehicle service-due alerts, and 90-day photo retention cleanup periodically in local server mode
   const {
     checkAndNotifyOverdueHires,
     checkAndNotifyChecklistAlerts,
-    checkAndNotifyNightLogReminder,
     checkAndNotifyVehicleServiceDues,
-    checkAndNotifyPartsTrackingDues,
-    checkAndNotifyShiftReminders,
     purgeExpiredDashboardPhotos,
   } = await import('./src/server/notifications');
   void purgeExpiredDashboardPhotos(db);
   setInterval(() => {
     void checkAndNotifyOverdueHires(db, { env: appEnv });
     void checkAndNotifyChecklistAlerts(db, { env: appEnv });
-    void checkAndNotifyNightLogReminder(db, { env: appEnv });
     void checkAndNotifyVehicleServiceDues(db, { env: appEnv });
-    void checkAndNotifyPartsTrackingDues(db, { env: appEnv });
-    void checkAndNotifyShiftReminders(db, { env: appEnv });
     void purgeExpiredDashboardPhotos(db);
   }, 5 * 60_000);
 }
 
-
-startServer().catch((err) => {
-  console.error('Fatal server startup error:', err);
-  process.exit(1);
-});
+startServer();

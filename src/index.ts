@@ -3,10 +3,7 @@ import { createApp } from './server/app';
 import {
   checkAndNotifyOverdueHires,
   checkAndNotifyChecklistAlerts,
-  checkAndNotifyNightLogReminder,
-  checkAndNotifyShiftReminders,
   checkAndNotifyVehicleServiceDues,
-  checkAndNotifyPartsTrackingDues,
   purgeExpiredDashboardPhotos,
 } from './server/notifications';
 import type { AppEnv } from './server/types';
@@ -33,32 +30,11 @@ export default {
           }
         );
       }
-      try {
-        return await app.fetch(request, env, ctx);
-      } catch (err) {
-        console.error('Worker API fetch error:', err);
-        return new Response(
-          JSON.stringify({
-            error: 'Server error while processing this request. Please try again.',
-          }),
-          {
-            status: 500,
-            headers: { 'Content-Type': 'application/json; charset=utf-8' },
-          }
-        );
-      }
+      return app.fetch(request, env, ctx);
     }
 
     if (env?.ASSETS) {
-      try {
-        return await env.ASSETS.fetch(request);
-      } catch (err) {
-        console.error('Worker ASSETS fetch error:', err);
-        return new Response('Static asset service temporarily unavailable.', {
-          status: 503,
-          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-        });
-      }
+      return env.ASSETS.fetch(request);
     }
 
     return new Response('Static assets binding "ASSETS" is not configured.', {
@@ -77,10 +53,7 @@ export default {
       Promise.allSettled([
         checkAndNotifyOverdueHires(env.DB, { env }),
         checkAndNotifyChecklistAlerts(env.DB, { env }),
-        checkAndNotifyNightLogReminder(env.DB, { env }),
-        checkAndNotifyShiftReminders(env.DB, { env }),
         checkAndNotifyVehicleServiceDues(env.DB, { env }),
-        checkAndNotifyPartsTrackingDues(env.DB, { env }),
         purgeExpiredDashboardPhotos(env.DB),
       ])
     );
