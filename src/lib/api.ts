@@ -35,6 +35,9 @@ import type {
   NotificationRecord,
   OccurrenceBookBatchConfirmResult,
   OccurrenceBookEntry,
+  OccurrenceBookShift,
+  StartShiftPayload,
+  EndShiftPayload,
   PartsInventoryCategory,
   PartsInventoryItem,
   PartsPurchaseRequest,
@@ -1358,12 +1361,13 @@ export const api = {
 
   // ---------------- OCCURRENCE BOOK (OB) ----------------
   listOccurrenceBook: (
-    params: { q?: string; date?: string; status?: 'pending' | 'confirmed' | ''; limit?: number } = {}
+    params: { q?: string; date?: string; status?: 'pending' | 'confirmed' | ''; shift_id?: number; limit?: number } = {}
   ) => {
     const qs = new URLSearchParams();
     if (params.q) qs.set('q', params.q);
     if (params.date) qs.set('date', params.date);
     if (params.status) qs.set('status', params.status);
+    if (params.shift_id) qs.set('shift_id', String(params.shift_id));
     if (params.limit) qs.set('limit', String(params.limit));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request<{ items: OccurrenceBookEntry[]; pendingCount: number }>(`/occurrence-book${suffix}`);
@@ -1385,6 +1389,33 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(entryIds ? { entry_ids: entryIds } : {}),
     }),
+
+  listOccurrenceBookShifts: (status?: string) => {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    return request<{ shifts: OccurrenceBookShift[]; active_shift: OccurrenceBookShift | null }>(`/occurrence-book/shifts${qs}`);
+  },
+
+  startOccurrenceBookShift: (payload: StartShiftPayload) =>
+    request<{ shift: OccurrenceBookShift }>('/occurrence-book/shifts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  endOccurrenceBookShift: (id: number, payload: EndShiftPayload) =>
+    request<{ shift: OccurrenceBookShift }>(`/occurrence-book/shifts/${id}/end`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  exportOccurrenceBookShift: (id: number) =>
+    request<{
+      company: { name: string; logo: string; address: string; contact_numbers: string };
+      shift: OccurrenceBookShift;
+      entries: OccurrenceBookEntry[];
+      compiled_at: string;
+      compiled_by: string;
+    }>(`/occurrence-book/shifts/${id}/export`),
+
 
   // ---------------- ANNOUNCEMENTS & NOTICES ----------------
   listMentionableUsers: () =>

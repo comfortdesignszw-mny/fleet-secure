@@ -452,10 +452,27 @@ const SCHEMA_STATEMENTS = [
     remarks TEXT NOT NULL DEFAULT '',
     UNIQUE (night_log_id, vehicle_id)
   )`,
+  `CREATE TABLE IF NOT EXISTS occurrence_book_shifts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
+    shift_type TEXT NOT NULL CHECK (shift_type IN ('DAY', 'NIGHT', 'CUSTOM')),
+    start_at TEXT NOT NULL,
+    end_at TEXT NOT NULL,
+    officer_user_id INTEGER NOT NULL REFERENCES users(id),
+    officer_name TEXT NOT NULL,
+    signature TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'ENDED', 'COMPILED')),
+    closing_notes TEXT NOT NULL DEFAULT '',
+    closed_at TEXT,
+    closed_by_user_id INTEGER REFERENCES users(id),
+    closed_by_name TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
   `CREATE TABLE IF NOT EXISTS occurrence_book_entries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     tenant_id INTEGER NOT NULL REFERENCES tenants(id) CHECK (tenant_id >= 1),
     entry_number INTEGER NOT NULL CHECK (entry_number >= 1),
+    shift_id INTEGER REFERENCES occurrence_book_shifts(id),
     occurred_date TEXT NOT NULL,
     occurred_at TEXT NOT NULL,
     report_text TEXT NOT NULL,

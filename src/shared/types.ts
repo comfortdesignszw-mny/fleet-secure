@@ -1394,10 +1394,44 @@ export interface NightLogReminderStatus {
 
 // ==================== OCCURRENCE BOOK (OB) ====================
 
+export type ShiftType = 'DAY' | 'NIGHT' | 'CUSTOM';
+export type ShiftStatus = 'ACTIVE' | 'ENDED' | 'COMPILED';
+
+export interface OccurrenceBookShift {
+  id: number;
+  tenant_id: number;
+  shift_type: ShiftType;
+  start_at: string;
+  end_at: string;
+  officer_user_id: number;
+  officer_name: string;
+  signature: string;
+  status: ShiftStatus;
+  closing_notes: string;
+  closed_at: string | null;
+  closed_by_user_id: number | null;
+  closed_by_name: string | null;
+  created_at: string;
+  entries_count?: number;
+}
+
+export interface StartShiftPayload {
+  shift_type: ShiftType;
+  start_at?: string;
+  end_at?: string;
+  signature: string;
+}
+
+export interface EndShiftPayload {
+  closing_notes?: string;
+  signature: string;
+}
+
 export interface OccurrenceBookEntry {
   id: number;
   tenant_id: number;
   entry_number: number;
+  shift_id?: number | null;
   occurred_date: string;
   occurred_at: string;
   report_text: string;
@@ -1412,6 +1446,7 @@ export interface OccurrenceBookEntry {
 
 export interface CreateOccurrenceBookPayload {
   report_text: string;
+  shift_id?: number | null;
 }
 
 export interface OccurrenceBookBatchConfirmResult {

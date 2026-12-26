@@ -130,11 +130,12 @@ async function startServer() {
     console.log(`Fleet Secure running on http://0.0.0.0:${PORT}`);
   });
 
-  // Run overdue hire, checklist reminders, vehicle service-due alerts, and 90-day photo retention cleanup periodically in local server mode
+  // Run overdue hire, checklist reminders, vehicle service-due alerts, shift reminders, and 90-day photo retention cleanup periodically in local server mode
   const {
     checkAndNotifyOverdueHires,
     checkAndNotifyChecklistAlerts,
     checkAndNotifyVehicleServiceDues,
+    checkAndNotifyShiftReminders,
     purgeExpiredDashboardPhotos,
   } = await import('./src/server/notifications');
   void purgeExpiredDashboardPhotos(db);
@@ -142,8 +143,10 @@ async function startServer() {
     void checkAndNotifyOverdueHires(db, { env: appEnv });
     void checkAndNotifyChecklistAlerts(db, { env: appEnv });
     void checkAndNotifyVehicleServiceDues(db, { env: appEnv });
+    void checkAndNotifyShiftReminders(db, { env: appEnv });
     void purgeExpiredDashboardPhotos(db);
   }, 5 * 60_000);
 }
+
 
 startServer();
